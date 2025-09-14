@@ -241,6 +241,12 @@ properties:
               - samsung,exynos8855-smdk         # Samsung SMDK
           - const: samsung,exynos8855
 
+      - description: Exynos8890 based boards
+        items:
+          - enum:
+              - samsung,herolte                 # Samsung Galaxy S7 (SM-G930F)
+          - const: samsung,exynos8890
+
       - description: Exynos8895 based boards
         items:
           - enum:
