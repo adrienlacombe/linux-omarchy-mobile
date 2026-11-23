@@ -11211,6 +11211,7 @@ F:	Documentation/devicetree/bindings/watchdog/google,malibu-wdt.yaml
 F:	drivers/irqchip/irq-google-malibu-sgia.c
 F:	drivers/mailbox/google-malibu-mba.c
 F:	drivers/pinctrl/pinctrl-google-malibu-lsioe.c
+F:	drivers/spmi/spmi-google-malibu.c
 N:	google,malibu
 K:	[mM]alibu
 
