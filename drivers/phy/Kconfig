@@ -169,10 +169,12 @@ config PHY_TI_TUSB2E11
 	depends on OF
 	select GENERIC_PHY
 	select REGMAP_I2C
+	select USB_ROLE_SWITCH
 	help
 	  Enable this to support the TI TUSB2E11 eUSB2 to USB 2.0 repeater,
 	  as on the Google Pixel 9a. It powers the repeater, enables its port
-	  and writes the board's signal tuning.
+	  and writes the board's signal tuning. With usb-role-switch it is the
+	  port's role switch instead, and the three role supplies gate it.
 
 config PHY_XGENE
 	tristate "APM X-Gene 15Gbps PHY support"
