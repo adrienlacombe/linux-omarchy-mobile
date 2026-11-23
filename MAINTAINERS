@@ -11220,8 +11220,11 @@ F:	drivers/mailbox/google-malibu-mba.c
 F:	drivers/phy/phy-ti-tusb2e11.c
 F:	drivers/pinctrl/pinctrl-google-malibu-lsioe.c
 F:	drivers/spmi/spmi-google-malibu.c
+F:	drivers/ufs/host/ufs-malibu-device.c
+F:	drivers/ufs/host/ufs-malibu-link.c
 F:	drivers/ufs/host/ufs-malibu-phy.c
 F:	drivers/ufs/host/ufs-malibu-phy.h
+F:	drivers/ufs/host/ufs-malibu.h
 F:	drivers/usb/dwc3/dwc3-google-malibu.c
 F:	drivers/usb/typec/tcpm/tcpci_maxim_spmi.c
 F:	drivers/watchdog/google-malibu-wdt.c
