@@ -11206,6 +11206,7 @@ F:	Documentation/devicetree/bindings/phy/ti,tusb2e11.yaml
 F:	Documentation/devicetree/bindings/pinctrl/google,malibu-lsioe-i2c3-pinctrl.yaml
 F:	Documentation/devicetree/bindings/spmi/google,malibu-smartdv-spmi.yaml
 F:	Documentation/devicetree/bindings/usb/google,malibu-dwc3.yaml
+F:	Documentation/devicetree/bindings/usb/maxim,max77779-tcpc-spmi.yaml
 N:	google,malibu
 K:	[mM]alibu
 
