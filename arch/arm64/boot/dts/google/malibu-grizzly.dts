@@ -9,7 +9,7 @@
 
 	aliases {
 		serial0 = &{/uart@3bdd6000};
-		ufs0 = &{/ufs@3c2d0000};
+		ufs0 = &ufs;
 	};
 
 	chosen {
@@ -32,8 +32,8 @@
 		};
 	};
 
-	/* The bootloader console fixup targets this path. */
-	pinctrl@3bce0000 {
+	/* Keep the case-sensitive path used by the bootloader console fixup. */
+	pinctrl@3BCE0000 {
 		reg = <0x0 0x3bce0000 0x0 0x44000>;
 		status = "disabled";
 	};
@@ -41,12 +41,6 @@
 	/* Allow the bootloader to set the console UART status via serial0. */
 	uart@3bdd6000 {
 		reg = <0x0 0x3bdd6000 0x0 0x100>;
-		status = "disabled";
-	};
-
-	/* The bootloader can attach PHY calibration to the UFS host node. */
-	ufs@3c2d0000 {
-		reg = <0x0 0x3c2d0000 0x0 0x3000>;
 		status = "disabled";
 	};
 };
@@ -63,6 +57,8 @@
 
 &cpm {
 	usb2_rails: regulators {
+		status = "disabled";
+
 		ldo_19m: ldo-19m {
 			regulator-name = "ldo_19m";
 			regulator-min-microvolt = <3300000>;
@@ -98,11 +94,8 @@
 };
 
 &spmi_cpm {
-	/*
-	 * The bootloader updates this connector by its full DT path, so the
-	 * node keeps a name of its own: stock calls it max77759tcpc-spmi@4.
-	 */
-	tcpc: tcpc@4 {
+	/* The bootloader updates this connector by its full DT path. */
+	tcpc: max77759tcpc-spmi@4 {
 		compatible = "maxim,max77779-tcpc-spmi";
 		reg = <4 0>;
 		interrupts-extended = <&aoss_alert_gpio 0x61 IRQ_TYPE_LEVEL_LOW>;
