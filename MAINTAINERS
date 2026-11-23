@@ -11213,6 +11213,7 @@ F:	drivers/irqchip/irq-google-malibu-sgia.c
 F:	drivers/mailbox/google-malibu-mba.c
 F:	drivers/pinctrl/pinctrl-google-malibu-lsioe.c
 F:	drivers/spmi/spmi-google-malibu.c
+F:	drivers/usb/dwc3/dwc3-google-malibu.c
 F:	drivers/watchdog/google-malibu-wdt.c
 N:	google,malibu
 K:	[mM]alibu
