@@ -11196,6 +11196,7 @@ S:	Maintained
 C:	irc://irc.oftc.net/pixel6-kernel-dev
 P:	Documentation/process/maintainer-soc-clean-dts.rst
 F:	Documentation/devicetree/bindings/arm/google.yaml
+F:	Documentation/devicetree/bindings/gpio/google,malibu-aoss-alert-gpio.yaml
 F:	Documentation/devicetree/bindings/i2c/snps,designware-i2c.yaml
 F:	Documentation/devicetree/bindings/mfd/syscon.yaml
 N:	google,malibu
