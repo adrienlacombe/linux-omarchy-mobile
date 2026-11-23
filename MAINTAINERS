@@ -11186,6 +11186,19 @@ F:	drivers/media/i2c/s5kgn1.c
 F:	drivers/media/platform/samsung/gs201-csis/
 F:	drivers/phy/samsung/phy-gs201-mipi-dcphy-rx.c
 
+GOOGLE MALIBU SoC SUPPORT
+M:	Peter Griffin <peter.griffin@linaro.org>
+R:	André Draszik <andre.draszik@linaro.org>
+R:	Tudor Ambarus <tudor.ambarus@linaro.org>
+L:	linux-arm-kernel@lists.infradead.org (moderated for non-subscribers)
+L:	linux-samsung-soc@vger.kernel.org
+S:	Maintained
+C:	irc://irc.oftc.net/pixel6-kernel-dev
+P:	Documentation/process/maintainer-soc-clean-dts.rst
+F:	Documentation/devicetree/bindings/arm/google.yaml
+N:	google,malibu
+K:	[mM]alibu
+
 GOOGLE PIXEL 3A MODEM SOC INFORMATION
 M:	Simon Schubert <simon@librem.one>
 L:	linux-arm-msm@vger.kernel.org
