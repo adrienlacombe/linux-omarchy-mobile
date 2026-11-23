@@ -332,7 +332,7 @@ static void ufshcd_async_scan(void *data, async_cookie_t cookie);
 static int ufshcd_reset_and_restore(struct ufs_hba *hba);
 static int ufshcd_eh_host_reset_handler(struct scsi_cmnd *cmd);
 static int ufshcd_clear_tm_cmd(struct ufs_hba *hba, int tag);
-static void ufshcd_hba_exit(struct ufs_hba *hba);
+static void ufshcd_hba_exit(struct ufs_hba *hba, bool link_only);
 static int ufshcd_device_init(struct ufs_hba *hba, bool init_dev_params);
 static int ufshcd_probe_hba(struct ufs_hba *hba, bool init_dev_params);
 static int ufshcd_setup_clocks(struct ufs_hba *hba, bool on);
@@ -2506,10 +2506,11 @@ int ufshcd_copy_query_response(struct ufs_hba *hba, struct ufshcd_lrb *lrbp)
 /**
  * ufshcd_hba_capabilities - Read controller capabilities
  * @hba: per adapter instance
+ * @link_only: Skip crypto setup when no data transfers will be issued.
  *
  * Return: 0 on success, negative on error.
  */
-static inline int ufshcd_hba_capabilities(struct ufs_hba *hba)
+static inline int ufshcd_hba_capabilities(struct ufs_hba *hba, bool link_only)
 {
 	int err;
 
@@ -2526,10 +2527,12 @@ static inline int ufshcd_hba_capabilities(struct ufs_hba *hba)
 		hba->nortt = FIELD_GET(MASK_NUMBER_OUTSTANDING_RTT, hba->capabilities) + 1;
 
 	/* Read crypto capabilities */
-	err = ufshcd_hba_init_crypto_capabilities(hba);
-	if (err) {
-		dev_err(hba->dev, "crypto setup failed\n");
-		return err;
+	if (!link_only) {
+		err = ufshcd_hba_init_crypto_capabilities(hba);
+		if (err) {
+			dev_err(hba->dev, "crypto setup failed\n");
+			return err;
+		}
 	}
 
 	/*
@@ -5332,10 +5335,11 @@ static int ufshcd_validate_link_params(struct ufs_hba *hba)
 /**
  * ufshcd_link_startup - Initialize unipro link startup
  * @hba: per adapter instance
+ * @enable_queues: Make the host controller operational for command transfer
  *
  * Return: 0 for success, non-zero in case of failure.
  */
-static int ufshcd_link_startup(struct ufs_hba *hba)
+static int ufshcd_link_startup(struct ufs_hba *hba, bool enable_queues)
 {
 	int ret;
 	int retries = DME_LINKSTARTUP_RETRIES;
@@ -5419,7 +5423,8 @@ link_startup:
 
 	/* Clear UECPA once due to LINERESET has happened during LINK_STARTUP */
 	ufshcd_readl(hba, REG_UIC_ERROR_CODE_PHY_ADAPTER_LAYER);
-	ret = ufshcd_make_hba_operational(hba);
+	if (enable_queues)
+		ret = ufshcd_make_hba_operational(hba);
 out:
 	if (ret)
 		dev_err(hba->dev, "link startup failed %d\n", ret);
@@ -9485,7 +9490,7 @@ static int ufshcd_device_init(struct ufs_hba *hba, bool init_dev_params)
 
 	hba->ufshcd_state = UFSHCD_STATE_RESET;
 
-	ret = ufshcd_link_startup(hba);
+	ret = ufshcd_link_startup(hba, true);
 	if (ret)
 		return ret;
 
@@ -10020,7 +10025,7 @@ static int ufshcd_variant_hba_init(struct ufs_hba *hba)
 	return err;
 }
 
-static int ufshcd_hba_init(struct ufs_hba *hba)
+static int ufshcd_hba_init(struct ufs_hba *hba, bool link_only)
 {
 	int err;
 
@@ -10062,8 +10067,10 @@ static int ufshcd_hba_init(struct ufs_hba *hba)
 	if (err)
 		goto out_disable_vreg;
 
-	ufs_debugfs_hba_init(hba);
-	ufs_fault_inject_hba_init(hba);
+	if (!link_only) {
+		ufs_debugfs_hba_init(hba);
+		ufs_fault_inject_hba_init(hba);
+	}
 
 	hba->is_powered = true;
 	goto out;
@@ -10078,7 +10085,7 @@ out:
 	return err;
 }
 
-static void ufshcd_hba_exit(struct ufs_hba *hba)
+static void ufshcd_hba_exit(struct ufs_hba *hba, bool link_only)
 {
 	if (hba->is_powered) {
 		ufshcd_pm_qos_exit(hba);
@@ -10086,7 +10093,8 @@ static void ufshcd_hba_exit(struct ufs_hba *hba)
 		ufshcd_exit_clk_gating(hba);
 		if (hba->eh_wq)
 			destroy_workqueue(hba->eh_wq);
-		ufs_debugfs_hba_exit(hba);
+		if (!link_only)
+			ufs_debugfs_hba_exit(hba);
 		ufshcd_vops_exit(hba);
 		ufshcd_setup_vreg(hba, false);
 		ufshcd_setup_clocks(hba, false);
@@ -10988,7 +10996,7 @@ void ufshcd_remove(struct ufs_hba *hba)
 	ufshcd_disable_intr(hba, hba->intr_mask);
 	ufshcd_hba_stop(hba);
 	ufshcd_release_mcq_esi(hba);
-	ufshcd_hba_exit(hba);
+	ufshcd_hba_exit(hba, false);
 }
 EXPORT_SYMBOL_GPL(ufshcd_remove);
 
@@ -11227,17 +11235,54 @@ static void ufshcd_abort_init(struct ufs_hba *hba)
 	}
 }
 
+static int ufshcd_probe_hibern8(struct ufs_hba *hba)
+{
+	int ret;
+
+	/* Clock gating must not wake this one-shot link during cleanup. */
+	if (ufshcd_can_hibern8_during_gating(hba))
+		return -EOPNOTSUPP;
+	if (!ufshcd_is_hba_active(hba) || !hba->is_irq_enabled ||
+	    !(ufshcd_readl(hba, REG_INTERRUPT_ENABLE) & UIC_HIBERNATE_ENTER))
+		return -EIO;
+
+	/* Only a fresh, explicit Hibern8-enter IRQ may complete this request. */
+	if (ufshcd_is_auto_hibern8_supported(hba)) {
+		ufshcd_writel(hba, 0, REG_AUTO_HIBERNATE_IDLE_TIMER);
+		ufshcd_readl(hba, REG_AUTO_HIBERNATE_IDLE_TIMER);
+	}
+	ufshcd_disable_intr(hba, UFSHCD_UIC_PWR_MASK & ~UIC_HIBERNATE_ENTER);
+	ufshcd_writel(hba, UIC_HIBERNATE_ENTER, REG_INTERRUPT_STATUS);
+	ufshcd_readl(hba, REG_INTERRUPT_STATUS);
+	synchronize_irq(hba->irq);
+
+	ufshcd_set_link_active(hba);
+	/* The link-only HBA has no queues or device to recover. */
+	hba->pm_op_in_progress = true;
+	ret = ufshcd_uic_hibern8_enter(hba);
+	hba->pm_op_in_progress = false;
+	if (!ret)
+		ufshcd_set_link_hibern8(hba);
+
+	return ret;
+}
+
 /**
- * ufshcd_init - Driver initialization routine
+ * ufshcd_init_common - Driver initialization routine
  * @hba: per-adapter instance
  * @mmio_base: base register address
  * @irq: Interrupt line of device
+ * @link_only: Test the UIC link and release the HBA without registering storage
+ * @report: If set, test Hibern8 and report both results before cleanup
  *
  * Return: 0 on success; < 0 on failure.
  */
-int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
+static int ufshcd_init_common(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq,
+			      bool link_only,
+			      void (*report)(struct ufs_hba *hba, int link_err, int hibern8_err))
 {
-	int err;
+	bool abort_init = false, exit_hba = false;
+	int err, hibern8_err = -ECANCELED;
 	struct Scsi_Host *host = hba->host;
 	struct device *dev = hba->dev;
 
@@ -11290,12 +11335,12 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
 	 */
 	hba->vcc_off_delay_us = 2000;
 
-	err = ufshcd_hba_init(hba);
+	err = ufshcd_hba_init(hba, link_only);
 	if (err)
 		goto out_error;
 
 	/* Read capabilities registers */
-	err = ufshcd_hba_capabilities(hba);
+	err = ufshcd_hba_capabilities(hba, link_only);
 	if (err)
 		goto out_disable;
 
@@ -11311,15 +11356,14 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
 		goto out_disable;
 	}
 
-	/* Allocate memory for host memory space */
-	err = ufshcd_memory_alloc(hba);
-	if (err) {
-		dev_err(hba->dev, "Memory allocation failed\n");
-		goto out_disable;
+	if (!link_only) {
+		err = ufshcd_memory_alloc(hba);
+		if (err) {
+			dev_err(hba->dev, "Memory allocation failed\n");
+			goto out_disable;
+		}
+		ufshcd_host_memory_configure(hba);
 	}
-
-	/* Configure LRB */
-	ufshcd_host_memory_configure(hba);
 
 	host->can_queue = hba->nutrs - UFSHCD_NUM_RESERVED;
 	/*
@@ -11395,9 +11439,10 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
 	}
 
 	/* Reset the attached device */
-	ufshcd_device_reset(hba);
-
-	ufshcd_init_crypto(hba);
+	if (!link_only) {
+		ufshcd_device_reset(hba);
+		ufshcd_init_crypto(hba);
+	}
 
 	/* Host controller enable */
 	err = ufshcd_hba_enable(hba);
@@ -11405,6 +11450,18 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
 		dev_err(hba->dev, "Host controller enable failed\n");
 		ufshcd_print_evt_hist(hba);
 		ufshcd_print_host_state(hba);
+		goto out_abort_init;
+	}
+
+	if (link_only) {
+		ufshcd_set_ufs_dev_active(hba);
+		hba->ufshcd_state = UFSHCD_STATE_RESET;
+		err = ufshcd_link_startup(hba, false);
+		if (report) {
+			dev_info(dev, "UIC link test result %d\n", err);
+			if (!err)
+				hibern8_err = ufshcd_probe_hibern8(hba);
+		}
 		goto out_abort_init;
 	}
 
@@ -11437,7 +11494,7 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
 
 	hba->ufshcd_state = UFSHCD_STATE_RESET;
 
-	err = ufshcd_link_startup(hba);
+	err = ufshcd_link_startup(hba, true);
 	if (err)
 		goto out_abort_init;
 
@@ -11493,13 +11550,51 @@ initialized:
 	return 0;
 
 out_abort_init:
-	ufshcd_abort_init(hba);
+	abort_init = true;
 out_disable:
-	ufshcd_hba_exit(hba);
+	exit_hba = true;
 out_error:
+	if (report) {
+		report(hba, err, hibern8_err);
+		if (!err)
+			err = hibern8_err;
+	}
+	if (abort_init)
+		ufshcd_abort_init(hba);
+	if (exit_hba)
+		ufshcd_hba_exit(hba, link_only);
 	return err > 0 ? -EIO : err;
 }
+
+int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
+{
+	return ufshcd_init_common(hba, mmio_base, irq, false, NULL);
+}
 EXPORT_SYMBOL_GPL(ufshcd_init);
+
+/**
+ * ufshcd_probe_link_hibern8 - Run a synchronous UIC link and Hibern8 test
+ * @hba: Allocated host with powered suppliers
+ * @mmio_base: HCI register base
+ * @irq: HCI interrupt
+ * @report: Required callback that may sleep. Called once before cleanup with
+ *          the link error and the Hibern8 error, or -ECANCELED if skipped.
+ *          The HBA may only be partially initialized after a link error.
+ *
+ * Enter Hibern8 only after link startup. The controller and IRQ remain live
+ * through @report after successful tests. No transfer queues are started.
+ *
+ * Return: Zero on success, or the first error.
+ */
+int ufshcd_probe_link_hibern8(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq,
+			      void (*report)(struct ufs_hba *hba, int link_err, int hibern8_err))
+{
+	if (!report)
+		return -EINVAL;
+
+	return ufshcd_init_common(hba, mmio_base, irq, true, report);
+}
+EXPORT_SYMBOL_GPL(ufshcd_probe_link_hibern8);
 
 void ufshcd_resume_complete(struct device *dev)
 {
