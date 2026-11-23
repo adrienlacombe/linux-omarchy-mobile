@@ -14,7 +14,9 @@ description:
   one port. It takes its role, host or peripheral, from the eUSB2 link.
   The optional properties are the board's signal tuning, written to the
   repeater's register of the same name when the PHY is initialized; a
-  property left out keeps the repeater's reset value.
+  property left out keeps the repeater's reset value. A repeater that also
+  switches the port role takes the three role-switch supplies instead of
+  the single PHY supply.
 
 properties:
   compatible:
@@ -26,8 +28,21 @@ properties:
   "#phy-cells":
     const: 0
 
+  usb-role-switch:
+    $ref: /schemas/types.yaml#/definitions/flag
+    description: The repeater is the port's USB role switch.
+
   vdd3v3-supply:
     description: 3.3 V supply
+
+  vdd33-supply:
+    description: 3.3 V supply, held while the role switch is in host mode
+
+  vdd18-supply:
+    description: 1.8 V nominal supply
+
+  vdd-reset-supply:
+    description: Board supply that controls repeater reset sequencing
 
   ti,uart-port1:
     $ref: /schemas/types.yaml#/definitions/uint32
@@ -72,8 +87,20 @@ properties:
 required:
   - compatible
   - reg
-  - "#phy-cells"
-  - vdd3v3-supply
+
+allOf:
+  - if:
+      required:
+        - usb-role-switch
+    then:
+      required:
+        - vdd33-supply
+        - vdd18-supply
+        - vdd-reset-supply
+    else:
+      required:
+        - "#phy-cells"
+        - vdd3v3-supply
 
 additionalProperties: false
 
@@ -91,6 +118,21 @@ examples:
             ti,uart-port1 = <0x0a>;
             ti,usb2-tx-adjust = <0x4f>;
             ti,usb2-hs-tx-pre-emphasis = <0x3c>;
+        };
+    };
+
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        usb-repeater@3e {
+            compatible = "ti,tusb2e11";
+            reg = <0x3e>;
+            usb-role-switch;
+            vdd33-supply = <&vreg_l19m>;
+            vdd18-supply = <&vreg_s10b>;
+            vdd-reset-supply = <&vreg_l2m>;
         };
     };
 ...
