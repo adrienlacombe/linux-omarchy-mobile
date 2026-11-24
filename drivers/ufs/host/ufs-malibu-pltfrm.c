@@ -283,7 +283,7 @@ static void ufs_malibu_before_hci_stop(struct ufs_hba *hba, int link, int hibern
 	bool off;
 	int ret;
 
-	dev_info(hba->dev, "ufs-uic-v22 probe result before HCI stop: link=%d hibern8=%d\n",
+	dev_info(hba->dev, "ufs-uic-v23 probe result before HCI stop: link=%d hibern8=%d\n",
 		 link, hibern8);
 	if (link || hibern8)
 		return;
@@ -291,14 +291,14 @@ static void ufs_malibu_before_hci_stop(struct ufs_hba *hba, int link, int hibern
 	ret = read_poll_timeout(ufs_malibu_psms_off, off, off, 5, 10000, false,
 				ufs, &status);
 	ufs->deep_h8_release_result = ret;
-	dev_info(hba->dev, "ufs-uic-v22 Deep H8 gate: HC=%#x PHY=%#x ret=%d\n",
+	dev_info(hba->dev, "ufs-uic-v23 Deep H8 gate: HC=%#x PHY=%#x ret=%d\n",
 		 status.hci, status.phy, ret);
 	if (ret)
 		return;
 
 	/* Keep the core clock, domains and device powered for this LPCM request. */
 	clk_unprepare(ufs->deep_h8);
-	dev_info(hba->dev, "ufs-uic-v22 Deep H8 unprepare returned\n");
+	dev_info(hba->dev, "ufs-uic-v23 Deep H8 unprepare returned\n");
 }
 
 static int ufs_malibu_run_probe(struct platform_device *pdev, bool *retain)
@@ -421,7 +421,7 @@ static int ufs_malibu_run_probe(struct platform_device *pdev, bool *retain)
 	if (ret < 0)
 		goto hold;
 	phase = "phy-power-ready";
-	ret = ufs_malibu_phy_wait_power(&ufs->phy);
+	ret = ufs_malibu_phy_wait_power(dev, &ufs->phy, phase);
 	if (ret)
 		goto hold;
 	phase = "hci-idle";
@@ -429,7 +429,7 @@ static int ufs_malibu_run_probe(struct platform_device *pdev, bool *retain)
 	if (ret)
 		goto hold;
 	phase = "phy-refclk";
-	ret = ufs_malibu_phy_post_power_on(&ufs->phy, 0);
+	ret = ufs_malibu_phy_post_power_on(dev, &ufs->phy, 0);
 	if (ret)
 		goto hold;
 	phase = "device-gpios";
@@ -473,7 +473,7 @@ static int ufs_malibu_run_probe(struct platform_device *pdev, bool *retain)
 	goto put_cpm;
 
 hold:
-	dev_info(dev, "ufs-uic-v22 probe phase=%s ret=%d; retaining remaining UFS votes\n",
+	dev_info(dev, "ufs-uic-v23 probe phase=%s ret=%d; retaining remaining UFS votes\n",
 		 phase, ret);
 put_cpm:
 	put_device(cpm);
@@ -503,12 +503,12 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	}
 	/* The released group frees the host the drvdata points at. */
 	dev_set_drvdata(dev, NULL);
-	dev_info(dev, "ufs-uic-v22 probe result before devres release: %d\n", ret);
+	dev_info(dev, "ufs-uic-v23 probe result before devres release: %d\n", ret);
 	devres_release_group(dev, group);
 	if (ret)
 		return dev_err_probe(dev, ret, "UFS link diagnostic failed\n");
 
-	dev_info(dev, "ufs-uic-v22 UFS link, HCI IRQ and Hibern8 verified; release sequence finished\n");
+	dev_info(dev, "ufs-uic-v23 UFS link, HCI IRQ and Hibern8 verified; release sequence finished\n");
 	return 0;
 }
 
