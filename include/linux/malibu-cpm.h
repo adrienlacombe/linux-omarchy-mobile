@@ -25,6 +25,16 @@ enum malibu_cpm_gpio_op {
 	MALIBU_CPM_GPIO_SET_VAL = 4,
 };
 
+enum malibu_cpm_ufs_refclk_sample {
+	MALIBU_CPM_UFS_GPIO_REFCLK_GATE,
+	MALIBU_CPM_UFS_GPIO_REFCLK_ACG,
+	MALIBU_CPM_UFS_MPHY_REFCLK_GATE,
+};
+
+int malibu_cpm_ufs_log_rails(struct device *supplier, const char *phase);
+int malibu_cpm_ufs_refclk_sample(struct device *supplier, enum malibu_cpm_ufs_refclk_sample sample,
+				 const char *phase);
+
 int malibu_cpm_ufs_decouple_enable(struct device *supplier);
 
 #if IS_ENABLED(CONFIG_COMMON_CLK_GOOGLE_MALIBU_CPM)

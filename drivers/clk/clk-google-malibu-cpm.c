@@ -730,13 +730,12 @@ static int malibu_cpm_register_usb2_rails(struct malibu_cpm *cpm)
 	return 0;
 }
 
-static int malibu_cpm_ufs_get_voltage_sel(struct regulator_dev *rdev)
+static int malibu_cpm_rail_selector(struct malibu_cpm *cpm, unsigned int id)
 {
 	u32 selector;
 	int ret;
 
-	ret = malibu_cpm_rail_request(rdev_get_drvdata(rdev), rdev_get_id(rdev),
-				      MALIBU_CPM_RAIL_GET_SELECTOR, 0, &selector);
+	ret = malibu_cpm_rail_request(cpm, id, MALIBU_CPM_RAIL_GET_SELECTOR, 0, &selector);
 	if (ret)
 		return ret;
 	if (selector > U8_MAX)
@@ -744,6 +743,55 @@ static int malibu_cpm_ufs_get_voltage_sel(struct regulator_dev *rdev)
 
 	return selector;
 }
+
+static int malibu_cpm_ufs_get_voltage_sel(struct regulator_dev *rdev)
+{
+	return malibu_cpm_rail_selector(rdev_get_drvdata(rdev), rdev_get_id(rdev));
+}
+
+int malibu_cpm_ufs_log_rails(struct device *supplier, const char *phase)
+{
+	static const struct {
+		const char *group;
+		const char *name;
+		unsigned int id;
+	} rails[] = {
+		{ "analog", "LDO1S", MALIBU_CPM_LDO_1S },
+		{ "analog", "LDO24S", MALIBU_CPM_LDO_24S },
+		{ "device", "BUCK11S", MALIBU_CPM_BUCK_11S },
+		{ "device", "BUCK13S", MALIBU_CPM_BUCK_13S },
+	};
+	struct malibu_cpm *cpm;
+	unsigned int i;
+
+	if (!supplier)
+		return -EINVAL;
+	guard(device)(supplier);
+	cpm = dev_get_drvdata(supplier);
+	if (supplier->driver != &malibu_cpm_driver.driver || !cpm) {
+		dev_info(supplier, "ufs-uic-v38 rails phase=%s unavailable ret=%d\n",
+			 phase, -EPROBE_DEFER);
+		return -EPROBE_DEFER;
+	}
+
+	/* Use fresh CPM GETs because regulator consumers may cache always-on. */
+	for (i = 0; i < ARRAY_SIZE(rails); i++) {
+		int enabled = malibu_cpm_rail_state(cpm, rails[i].id);
+		int selector;
+
+		if (enabled < 0)
+			return enabled;
+		selector = malibu_cpm_rail_selector(cpm, rails[i].id);
+		if (selector < 0)
+			return selector;
+
+		dev_info(supplier, "ufs-uic-v38 %s rail phase=%s name=%s enabled=%d selector=%d\n",
+			 rails[i].group, phase, rails[i].name, enabled, selector);
+	}
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(malibu_cpm_ufs_log_rails);
 
 static int malibu_cpm_ufs_set_voltage_sel(struct regulator_dev *rdev, unsigned int selector)
 {
@@ -883,6 +931,48 @@ static u32 malibu_cpm_command(u8 service, u8 domain, u8 resource, u8 op)
 {
 	return ((u32)op << 24) | ((u32)resource << 16) | ((u32)domain << 8) | service;
 }
+
+#define MALIBU_CPM_CLOCK_GET_STATUS	2
+
+int malibu_cpm_ufs_refclk_sample(struct device *supplier, enum malibu_cpm_ufs_refclk_sample sample,
+				 const char *phase)
+{
+	static const struct {
+		const char *name;
+		u8 selector;
+		u32 mask;
+	} queries[] = {
+		[MALIBU_CPM_UFS_GPIO_REFCLK_GATE] = { "GPIO REFCLK gate", 0, BIT(0) },
+		[MALIBU_CPM_UFS_GPIO_REFCLK_ACG] = { "GPIO REFCLK ACG bit", 0, BIT(1) },
+		[MALIBU_CPM_UFS_MPHY_REFCLK_GATE] = { "M-PHY REFCLK gate", 1, BIT(0) },
+	};
+	struct malibu_cpm *cpm;
+	u32 command;
+	s32 reply;
+	int ret;
+
+	if (!supplier || (unsigned int)sample >= ARRAY_SIZE(queries))
+		return -EINVAL;
+	guard(device)(supplier);
+	cpm = dev_get_drvdata(supplier);
+	if (supplier->driver != &malibu_cpm_driver.driver || !cpm)
+		return -EPROBE_DEFER;
+
+	/* D1 clock op 2 compares the selected status bits with the request mask. */
+	command = malibu_cpm_command(MALIBU_CPM_CLOCK_SERVICE, MALIBU_CPM_HSIOS_DOMAIN,
+				     queries[sample].selector, MALIBU_CPM_CLOCK_GET_STATUS);
+	ret = malibu_cpm_lpcm_request(cpm, command, queries[sample].mask,
+				      MALIBU_CPM_CLOCK_TIMEOUT_MS, &reply);
+	if (ret) {
+		dev_info(supplier, "ufs-uic-v38 %s phase=%s transport=%d\n",
+			 queries[sample].name, phase, ret);
+		return ret;
+	}
+	dev_info(supplier, "ufs-uic-v38 %s phase=%s firmware=%d\n",
+		 queries[sample].name, phase, reply);
+	return reply == 0 || reply == 1 ? 0 : -EPROTO;
+}
+EXPORT_SYMBOL_GPL(malibu_cpm_ufs_refclk_sample);
 
 static int malibu_cpm_clock_gate(struct malibu_cpm_clock *clock, unsigned int op)
 {
@@ -1226,8 +1316,6 @@ static int malibu_mbfs_reset_inherited_ufs_prep(struct malibu_cpm_domain *domain
 	usleep_range(10000, 12000);
 	return 0;
 }
-
-#define MALIBU_CPM_CLOCK_GET_STATUS	2
 
 /* Reject stale wrapper requests without introducing a second power owner. */
 static bool display_wrapper;
