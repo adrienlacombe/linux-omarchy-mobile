@@ -37,8 +37,9 @@
 #define MALIBU_GIC_SPI			0
 #define MALIBU_LPCM8_BASE		0x3c009000
 #define MALIBU_LPCM8_PSM_COUNT		GENMASK(13, 8)
-#define MALIBU_LPCM8_PSM1_DESC		0x18
+#define MALIBU_LPCM8_PSM_DESC(psm)	(0x10 + 8 * (psm))
 #define MALIBU_LPCM8_PSM_STATE		0xf
+#define MALIBU_LPCM8_CORE_OFF_PSM3_STATE	0x1
 
 static int ufs_malibu_check_dma(struct device *dev)
 {
@@ -275,61 +276,78 @@ struct malibu_ufs_setup_sample {
 	int ret;
 };
 
+struct malibu_ufs_lpcm_sample {
+	u32 desc;
+	u32 addr;
+	u32 raw;
+	int ret;
+};
+
 struct malibu_ufs_vote_sample {
 	struct malibu_ufs_psm_sample ap;
+	struct malibu_ufs_lpcm_sample psm1;
+	struct malibu_ufs_lpcm_sample psm3;
 	u32 lpcm_header;
-	u32 lpcm_desc;
-	u32 lpcm_addr;
-	u32 lpcm_raw;
-	int lpcm_ret;
 };
+
+static int ufs_malibu_read_lpcm_psm(void __iomem *lpcm, unsigned int psm,
+				    unsigned int count, const struct malibu_ufs_psm_sample *ap,
+				    struct malibu_ufs_lpcm_sample *sample)
+{
+	u32 desc;
+
+	if (psm >= count)
+		return -ENODATA;
+
+	/* D1 ABL and CPM use the same LPCM status-address calculation. */
+	desc = readl(lpcm + MALIBU_LPCM8_PSM_DESC(psm));
+	sample->desc = desc;
+	sample->addr = MALIBU_LPCM8_BASE + ((desc & 0xf) << 12) +
+		       ((desc >> 12) & 0x1f0) + 0x64 * ((desc >> 4) & 0xf) + 0x20;
+
+	/* Reuse a sampled AP word. A different address has no verified Linux mapping. */
+	switch (sample->addr) {
+	case MALIBU_HSIOS_PSM_ADDR:
+		sample->raw = ap->hsios;
+		break;
+	case MALIBU_UFS_HC_PSM_ADDR:
+		sample->raw = ap->hc;
+		break;
+	case MALIBU_UFS_PHY_PSM_ADDR:
+		sample->raw = ap->phy;
+		break;
+	default:
+		return -ERANGE;
+	}
+	return 0;
+}
 
 static void ufs_malibu_read_vote_psms(const struct malibu_ufs_psm_regs *regs,
 				      void __iomem *lpcm, struct malibu_ufs_vote_sample *sample)
 {
-	u32 desc;
+	unsigned int count;
 
-	*sample = (struct malibu_ufs_vote_sample) { .lpcm_ret = -ENXIO };
+	*sample = (struct malibu_ufs_vote_sample) {
+		.psm1.ret = -ENXIO,
+		.psm3.ret = -ENXIO,
+	};
 	if (!regs->hsios)
 		return;
 
 	malibu_ufs_sample_psms(regs, &sample->ap);
 	if (!sample->ap.children_valid) {
-		sample->lpcm_ret = -EAGAIN;
+		sample->psm1.ret = -EAGAIN;
+		sample->psm3.ret = -EAGAIN;
 		return;
 	}
 	if (!lpcm)
 		return;
 
 	sample->lpcm_header = readl(lpcm);
-	if (sample->lpcm_header == U32_MAX ||
-	    FIELD_GET(MALIBU_LPCM8_PSM_COUNT, sample->lpcm_header) < 2) {
-		sample->lpcm_ret = -ENODATA;
-		return;
-	}
-
-	/* D1 ABL and CPM use the same LPCM status-address calculation. */
-	desc = readl(lpcm + MALIBU_LPCM8_PSM1_DESC);
-	sample->lpcm_desc = desc;
-	sample->lpcm_addr = MALIBU_LPCM8_BASE + ((desc & 0xf) << 12) +
-			    ((desc >> 12) & 0x1f0) + 0x64 * ((desc >> 4) & 0xf) + 0x20;
-
-	/* Reuse a sampled AP word. A different address has no verified Linux mapping. */
-	switch (sample->lpcm_addr) {
-	case MALIBU_HSIOS_PSM_ADDR:
-		sample->lpcm_raw = sample->ap.hsios;
-		break;
-	case MALIBU_UFS_HC_PSM_ADDR:
-		sample->lpcm_raw = sample->ap.hc;
-		break;
-	case MALIBU_UFS_PHY_PSM_ADDR:
-		sample->lpcm_raw = sample->ap.phy;
-		break;
-	default:
-		sample->lpcm_ret = -ERANGE;
-		return;
-	}
-	sample->lpcm_ret = 0;
+	count = sample->lpcm_header == U32_MAX ? 0 :
+		FIELD_GET(MALIBU_LPCM8_PSM_COUNT, sample->lpcm_header);
+	sample->psm1.ret = ufs_malibu_read_lpcm_psm(lpcm, 1, count, &sample->ap, &sample->psm1);
+	sample->psm3.ret = ufs_malibu_read_lpcm_psm(lpcm, 3, count, &sample->ap, &sample->psm3);
 }
 
 static void ufs_malibu_read_psms(struct ufs_malibu *ufs,
@@ -355,9 +373,9 @@ static void ufs_malibu_log_setup_psms(struct device *dev,
 	for (unsigned int i = 0; i < count; i++) {
 		const struct malibu_ufs_setup_sample *sample = &samples[i];
 
-		dev_info(dev, "ufs-uic-v30 setup %s PSM before HC=0x%08x PHY=0x%08x\n",
+		dev_info(dev, "ufs-uic-v31 setup %s PSM before HC=0x%08x PHY=0x%08x\n",
 			 sample->phase, sample->before.hci, sample->before.phy);
-		dev_info(dev, "ufs-uic-v30 setup %s PSM after HC=0x%08x PHY=0x%08x ret=%d\n",
+		dev_info(dev, "ufs-uic-v31 setup %s PSM after HC=0x%08x PHY=0x%08x ret=%d\n",
 			 sample->phase, sample->after.hci, sample->after.phy, sample->ret);
 	}
 }
@@ -370,24 +388,39 @@ static bool ufs_malibu_psms_off(struct ufs_malibu *ufs,
 	       (status->phy & MALIBU_UFS_PSM_STATE) == MALIBU_UFS_PSM_OFF;
 }
 
+static void ufs_malibu_format_lpcm_psm(char *buf, size_t size,
+				       const struct malibu_ufs_lpcm_sample *psm)
+{
+	if (psm->ret)
+		scnprintf(buf, size, "skipped desc=0x%08x addr=0x%08x ret=%d",
+			  psm->desc, psm->addr, psm->ret);
+	else
+		scnprintf(buf, size, "raw=0x%08x state=0x%x desc=0x%08x addr=0x%08x",
+			  psm->raw, psm->raw & MALIBU_LPCM8_PSM_STATE, psm->desc, psm->addr);
+}
+
 static void ufs_malibu_log_vote_psm(struct device *dev, const char *domain, const char *when,
 				    const struct malibu_ufs_vote_sample *sample, int vote_ret)
 {
-	if (!sample->ap.children_valid)
+	char psm1[80], psm3[80];
+	const char *psm3_eq_1 = "unknown";
+
+	if (!sample->ap.children_valid) {
 		dev_info(dev,
-			 "ufs-uic-v30 %s PSM %s HSIOS=0x%08x child PSMs skipped ret=%d vote_ret=%d\n",
-			 domain, when, sample->ap.hsios, sample->lpcm_ret, vote_ret);
-	else if (sample->lpcm_ret)
-		dev_info(dev,
-			 "ufs-uic-v30 %s PSM %s HC=0x%08x PHY=0x%08x LPCM8 PSM1 skipped header=0x%08x desc=0x%08x addr=0x%08x ret=%d vote_ret=%d\n",
-			 domain, when, sample->ap.hc, sample->ap.phy, sample->lpcm_header,
-			 sample->lpcm_desc, sample->lpcm_addr, sample->lpcm_ret, vote_ret);
-	else
-		dev_info(dev,
-			 "ufs-uic-v30 %s PSM %s HC=0x%08x PHY=0x%08x LPCM8 PSM1 raw=0x%08x state=%#x desc=0x%08x addr=0x%08x vote_ret=%d\n",
-			 domain, when, sample->ap.hc, sample->ap.phy, sample->lpcm_raw,
-			 sample->lpcm_raw & MALIBU_LPCM8_PSM_STATE, sample->lpcm_desc,
-			 sample->lpcm_addr, vote_ret);
+			 "ufs-uic-v31 %s PSM %s HSIOS=0x%08x child PSMs skipped ret=%d PSM3_eq_1=unknown vote_ret=%d\n",
+			 domain, when, sample->ap.hsios, sample->psm3.ret, vote_ret);
+		return;
+	}
+
+	ufs_malibu_format_lpcm_psm(psm1, sizeof(psm1), &sample->psm1);
+	ufs_malibu_format_lpcm_psm(psm3, sizeof(psm3), &sample->psm3);
+	if (!sample->psm3.ret)
+		psm3_eq_1 = (sample->psm3.raw & MALIBU_LPCM8_PSM_STATE) ==
+			MALIBU_LPCM8_CORE_OFF_PSM3_STATE ? "yes" : "no";
+	dev_info(dev,
+		 "ufs-uic-v31 %s PSM %s HC=0x%08x PHY=0x%08x LPCM8 header=0x%08x PSM1 [%s] PSM3 [%s] PSM3_eq_1=%s vote_ret=%d\n",
+		 domain, when, sample->ap.hc, sample->ap.phy, sample->lpcm_header,
+		 psm1, psm3, psm3_eq_1, vote_ret);
 }
 
 static void ufs_malibu_log_vote_psms(struct device *dev, const char *domain,
@@ -406,7 +439,7 @@ static void ufs_malibu_before_hci_stop(struct ufs_hba *hba, int link, int hibern
 	bool off;
 	int ret;
 
-	dev_info(hba->dev, "ufs-uic-v30 probe result before HCI stop: link=%d hibern8=%d\n",
+	dev_info(hba->dev, "ufs-uic-v31 probe result before HCI stop: link=%d hibern8=%d\n",
 		 link, hibern8);
 	if (link || hibern8)
 		return;
@@ -414,14 +447,14 @@ static void ufs_malibu_before_hci_stop(struct ufs_hba *hba, int link, int hibern
 	ret = read_poll_timeout(ufs_malibu_psms_off, off, off, 5, 10000, false,
 				ufs, &status);
 	ufs->deep_h8_release_result = ret;
-	dev_info(hba->dev, "ufs-uic-v30 Deep H8 gate: HC=%#x PHY=%#x ret=%d\n",
+	dev_info(hba->dev, "ufs-uic-v31 Deep H8 gate: HC=%#x PHY=%#x ret=%d\n",
 		 status.hci, status.phy, ret);
 	if (ret)
 		return;
 
 	/* Keep the core clock, domains and device powered for this LPCM request. */
 	clk_unprepare(ufs->deep_h8);
-	dev_info(hba->dev, "ufs-uic-v30 Deep H8 unprepare returned\n");
+	dev_info(hba->dev, "ufs-uic-v31 Deep H8 unprepare returned\n");
 }
 
 static int ufs_malibu_run_probe(struct platform_device *pdev, bool *retain)
@@ -529,12 +562,12 @@ static int ufs_malibu_run_probe(struct platform_device *pdev, bool *retain)
 	ret = ufs_malibu_get_gpios(&ufs->device);
 	if (ret) {
 		ufs_malibu_finish_setup_sample(ufs, &setup[setup_count++], "gpio-setup", ret);
-		dev_info(dev, "ufs-uic-v30 early GPIO acquisition ret=%d\n", ret);
+		dev_info(dev, "ufs-uic-v31 early GPIO acquisition ret=%d\n", ret);
 		goto put_cpm;
 	}
 	ret = ufs_malibu_device_init_gpios(&ufs->device);
 	ufs_malibu_finish_setup_sample(ufs, &setup[setup_count++], "gpio-setup", ret);
-	dev_info(dev, "ufs-uic-v30 early GPIO output-low ret=%d\n", ret);
+	dev_info(dev, "ufs-uic-v31 early GPIO output-low ret=%d\n", ret);
 	if (ret)
 		goto put_cpm;
 
@@ -559,7 +592,7 @@ static int ufs_malibu_run_probe(struct platform_device *pdev, bool *retain)
 	ufs_malibu_read_psms(ufs, &setup[setup_count].before);
 	ret = malibu_cpm_ufs_decouple_enable(cpm);
 	ufs_malibu_finish_setup_sample(ufs, &setup[setup_count++], phase, ret);
-	dev_info(dev, "ufs-uic-v30 early PMIC decouple ret=%d\n", ret);
+	dev_info(dev, "ufs-uic-v31 early PMIC decouple ret=%d\n", ret);
 	if (ret)
 		goto hold;
 	phase = "prep-domain";
@@ -640,7 +673,7 @@ static int ufs_malibu_run_probe(struct platform_device *pdev, bool *retain)
 log_prep_failure:
 	ufs_malibu_log_vote_psms(dev, "prep", &before_prep, &after_prep, prep_ret);
 hold:
-	dev_info(dev, "ufs-uic-v30 probe phase=%s ret=%d; retaining remaining UFS votes\n",
+	dev_info(dev, "ufs-uic-v31 probe phase=%s ret=%d; retaining remaining UFS votes\n",
 		 phase, ret);
 put_cpm:
 	ufs_malibu_log_setup_psms(dev, setup, setup_count);
@@ -671,12 +704,12 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	}
 	/* The released group frees the host the drvdata points at. */
 	dev_set_drvdata(dev, NULL);
-	dev_info(dev, "ufs-uic-v30 probe result before devres release: %d\n", ret);
+	dev_info(dev, "ufs-uic-v31 probe result before devres release: %d\n", ret);
 	devres_release_group(dev, group);
 	if (ret)
 		return dev_err_probe(dev, ret, "UFS link diagnostic failed\n");
 
-	dev_info(dev, "ufs-uic-v30 UFS link, HCI IRQ and Hibern8 verified; release sequence finished\n");
+	dev_info(dev, "ufs-uic-v31 UFS link, HCI IRQ and Hibern8 verified; release sequence finished\n");
 	return 0;
 }
 
