@@ -11228,6 +11228,7 @@ F:	drivers/usb/dwc3/dwc3-google-malibu.c
 F:	drivers/usb/misc/tusb2e11.c
 F:	drivers/usb/typec/tcpm/tcpci_maxim_spmi.c
 F:	drivers/watchdog/google-malibu-wdt.c
+F:	include/linux/malibu-ufs-stage.h
 N:	google,malibu
 K:	[mM]alibu
 
