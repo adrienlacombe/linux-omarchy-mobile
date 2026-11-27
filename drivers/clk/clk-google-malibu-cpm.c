@@ -76,7 +76,7 @@
 #define MALIBU_MBFS_READ			0x70000000
 #define MALIBU_MBFS_WRITE		0x80000000
 #define MALIBU_MBFS_NAME_SIZE		16
-#define MALIBU_MBFS_DOMAIN_COUNT	(MALIBU_CPM_PD_UFS + 1)
+#define MALIBU_MBFS_DOMAIN_COUNT	(MALIBU_CPM_PD_DSI0 + 1)
 #define MALIBU_MBFS_NO_PARENT		-1
 #define MALIBU_MBFS_DISPLAY_WRAPPER_ID	0x08
 #define MALIBU_MBFS_DISPLAY_BE_ID	0x200
@@ -1889,6 +1889,18 @@ static int malibu_cpm_register_domains(struct malibu_cpm *cpm)
 			MALIBU_MBFS_UFS_CORE_NAME, MALIBU_MBFS_UFS_CORE_ID, MALIBU_CPM_PD_UFS_PREP,
 			.lazy = true,
 		},
+		[MALIBU_CPM_PD_DPU_WRAPPER] = {
+			"dpu.v", MALIBU_MBFS_DISPLAY_WRAPPER_ID, MALIBU_MBFS_NO_PARENT,
+			.lazy = true,
+		},
+		[MALIBU_CPM_PD_DPU_BE] = {
+			"DpuBe.v", MALIBU_MBFS_DISPLAY_BE_ID, MALIBU_CPM_PD_DPU_WRAPPER,
+			.lazy = true,
+		},
+		[MALIBU_CPM_PD_DSI0] = {
+			"DpuDsi0.v", MALIBU_MBFS_DISPLAY_DSI0_ID, MALIBU_CPM_PD_DPU_BE,
+			.lazy = true,
+		},
 	};
 	struct device *dev = cpm->dev;
 	struct malibu_cpm_domains *provider;
@@ -1912,6 +1924,12 @@ static int malibu_cpm_register_domains(struct malibu_cpm *cpm)
 	ret = malibu_mbfs_root(cpm, &cpm->mbfs_root, &namespace_root);
 	if (ret)
 		return ret;
+	/*
+	 * Every domain is registered, so a consumer's <&cpm MALIBU_CPM_PD_DSI0>
+	 * resolves whether or not the diagnostics are built in. With
+	 * display_wrapper the diagnostic, not genpd, owns the wrapper votes,
+	 * so no consumer may attach to that domain while it is set.
+	 */
 	for (i = 0; i < ARRAY_SIZE(domains); i++) {
 		struct malibu_cpm_domain *domain = &provider->domain[i];
 		int parent = domains[i].parent;
@@ -1975,7 +1993,7 @@ static int malibu_cpm_register_domains(struct malibu_cpm *cpm)
 			return ret;
 	}
 	provider->onecell.domains = provider->genpds;
-	provider->onecell.num_domains = ARRAY_SIZE(domains);
+	provider->onecell.num_domains = i;
 	provider->node = dev->of_node;
 	ret = devm_add_action_or_reset(dev, malibu_cpm_remove_domains_provider, provider);
 	if (ret)
