@@ -11201,6 +11201,7 @@ F:	Documentation/devicetree/bindings/i2c/snps,designware-i2c.yaml
 F:	Documentation/devicetree/bindings/interrupt-controller/google,malibu-sgia.yaml
 F:	Documentation/devicetree/bindings/mailbox/google,malibu-mba-v3-queue.yaml
 F:	Documentation/devicetree/bindings/mfd/syscon.yaml
+F:	Documentation/devicetree/bindings/phy/google,malibu-dsi-cdphy.yaml
 F:	Documentation/devicetree/bindings/phy/google,malibu-usb2-phy.yaml
 F:	Documentation/devicetree/bindings/phy/ti,tusb2e11.yaml
 F:	Documentation/devicetree/bindings/pinctrl/google,malibu-hsios-ufs-pinctrl.yaml
