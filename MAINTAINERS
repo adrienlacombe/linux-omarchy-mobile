@@ -11216,6 +11216,7 @@ F:	arch/arm64/boot/dts/google/
 F:	arch/arm64/boot/dts/google/malibu-grizzly.dts
 F:	arch/arm64/boot/dts/google/malibu-ufs.dtsi
 F:	drivers/gpio/gpio-google-malibu-aoss-alert.c
+F:	drivers/gpu/drm/google/malibu-dc9x00.c
 F:	drivers/irqchip/irq-google-malibu-sgia.c
 F:	drivers/mailbox/google-malibu-mba.c
 F:	drivers/phy/phy-google-malibu-cdphy.c
