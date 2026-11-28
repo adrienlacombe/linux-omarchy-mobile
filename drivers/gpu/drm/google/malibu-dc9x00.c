@@ -24,6 +24,9 @@ static bool sample_be_csr;
 module_param(sample_be_csr, bool, 0400);
 MODULE_PARM_DESC(sample_be_csr, "Sample the Grizzly BE output mux once at probe");
 
+/* Set once the sample holds its reference, cleared by remove(). */
+static bool be_vote_held;
+
 static int malibu_dc9x00_check_be_layout(struct platform_device *pdev, int irq)
 {
 	struct irq_data *irq_data = irq_get_irq_data(irq);
@@ -109,6 +112,10 @@ static int malibu_dc9x00_sample_be_csr(struct platform_device *pdev, int irq)
 	value = readl(mux);
 	dev_info(dev, "be-csr: raw=0x%08x mono_ns=%llu\n", value, ktime_get_mono_fast_ns());
 
+	/* Hold BE across the driver core's runtime PM get/put at unbind. */
+	be_vote_held = true;
+	return 0;
+
 put_pm:
 	pm_runtime_put_sync(dev);
 put_supplier:
@@ -151,6 +158,15 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static void malibu_dc9x00_remove(struct platform_device *pdev)
+{
+	if (!be_vote_held)
+		return;
+
+	be_vote_held = false;
+	pm_runtime_put_sync(&pdev->dev);
+}
+
 static const struct of_device_id malibu_dc9x00_of_match[] = {
 	{ .compatible = "google,malibu-dc9x00" },
 	{ }
@@ -159,6 +175,7 @@ MODULE_DEVICE_TABLE(of, malibu_dc9x00_of_match);
 
 static struct platform_driver malibu_dc9x00_driver = {
 	.probe = malibu_dc9x00_probe,
+	.remove = malibu_dc9x00_remove,
 	.driver = {
 		.name = "malibu-dc9x00",
 		.of_match_table = malibu_dc9x00_of_match,
