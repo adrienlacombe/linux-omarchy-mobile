@@ -1227,9 +1227,126 @@ static int malibu_mbfs_reset_inherited_ufs_prep(struct malibu_cpm_domain *domain
 	return 0;
 }
 
+#define MALIBU_CPM_CLOCK_GET_STATUS	2
+
+/* Reject stale wrapper requests without introducing a second power owner. */
+static bool display_wrapper;
+module_param(display_wrapper, bool, 0400);
+MODULE_PARM_DESC(display_wrapper, "Block the BE diagnostic for a legacy wrapper request");
+
+static bool display_be_selector4_gate;
+module_param(display_be_selector4_gate, bool, 0400);
+MODULE_PARM_DESC(display_be_selector4_gate,
+		 "Sample DPU LPCM selector 4 gate around BE votes; sample_be_csr=1 in malibu-dc9x00 needs this on, and is refused with display_wrapper=1");
+
+static bool malibu_mbfs_trace_be_gate(const struct malibu_cpm_domain *domain)
+{
+	return display_be_selector4_gate && !display_wrapper &&
+	       of_machine_is_compatible("google,malibu-grizzly") &&
+	       domain->id == MALIBU_MBFS_DISPLAY_BE_ID;
+}
+
+static int malibu_cpm_read_display_gate(struct malibu_cpm *cpm, u8 selector, s32 *reply)
+{
+	u32 command = malibu_cpm_command(MALIBU_CPM_CLOCK_SERVICE,
+					 MALIBU_CPM_DISPLAY_DOMAIN, selector,
+					 MALIBU_CPM_CLOCK_GET_STATUS);
+
+	/* D1 status op 2 with bit 0 set compares this cell's gate acknowledgment. */
+	return malibu_cpm_lpcm_request(cpm, command, BIT(0), MALIBU_CPM_CLOCK_TIMEOUT_MS, reply);
+}
+
+static int malibu_cpm_sample_display_gate(struct malibu_cpm *cpm, u8 selector,
+					  const char *name, const char *phase)
+{
+	s32 reply;
+	int ret;
+
+	ret = malibu_cpm_read_display_gate(cpm, selector, &reply);
+	if (ret)
+		dev_info(cpm->dev, "%s: %s transport=%d\n", name, phase, ret);
+	else
+		dev_info(cpm->dev, "%s: %s firmware=%d\n", name, phase, reply);
+	return ret;
+}
+
+static int malibu_cpm_sample_be_gate(struct malibu_cpm *cpm, const char *phase)
+{
+	return malibu_cpm_sample_display_gate(cpm, MALIBU_CPM_DISPLAY_BE_CLOCK,
+					      "display-be-selector4-gate", phase);
+}
+
+#if IS_ENABLED(CONFIG_COMMON_CLK_GOOGLE_MALIBU_CPM)
+int malibu_cpm_check_be_csr(struct device *supplier)
+{
+	static const struct {
+		const char *name;
+		bool expected;
+	} votes[] = {
+		{ "dpu.v", true }, { "DpuBe.v", true },
+		{ "DpuFe0.v", false }, { "DpuFe1.v", false },
+		{ "DpuDsi0.v", false }, { "DpuDsi1.v", false },
+		{ "DpuDp0.v", false },
+	};
+	struct malibu_cpm *cpm;
+	unsigned int i;
+	s32 gate;
+	int ret;
+
+	if (!display_be_selector4_gate || display_wrapper) {
+		dev_info(supplier, "be-csr: refused, needs display_be_selector4_gate=1 without display_wrapper\n");
+		return -EOPNOTSUPP;
+	}
+	if (!of_machine_is_compatible("google,malibu-grizzly") ||
+	    !of_device_is_compatible(supplier->of_node, "google,malibu-cpm-io"))
+		return -EOPNOTSUPP;
+
+	guard(device)(supplier);
+	cpm = dev_get_drvdata(supplier);
+	if (supplier->driver != &malibu_cpm_driver.driver || !cpm || !cpm->mbfs_root)
+		return -EPROBE_DEFER;
+
+	for (i = 0; i < ARRAY_SIZE(votes); i++) {
+		u32 handle;
+		bool on;
+
+		ret = malibu_mbfs_lookup(cpm, cpm->mbfs_root, votes[i].name, &handle);
+		if (!ret)
+			ret = malibu_mbfs_read_domain(&(struct malibu_cpm_domain){
+				.cpm = cpm,
+				.handle = handle,
+			}, &on);
+		if (ret) {
+			dev_err(supplier, "be-csr: %s transport=%d\n", votes[i].name, ret);
+			return ret;
+		}
+		if (on != votes[i].expected) {
+			dev_err(supplier, "be-csr: %s AP vote=%u, expected %u\n",
+				votes[i].name, on, votes[i].expected);
+			return -EBUSY;
+		}
+		dev_info(supplier, "be-csr: %s AP vote=%u\n", votes[i].name, on);
+	}
+
+	ret = malibu_cpm_read_display_gate(cpm, MALIBU_CPM_DISPLAY_BE_CLOCK, &gate);
+	if (ret) {
+		dev_err(supplier, "be-csr: selector 4 gate transport=%d\n", ret);
+		return ret;
+	}
+	if (gate != 1) {
+		dev_err(supplier, "be-csr: selector 4 gate reply=%d\n", gate);
+		return -EIO;
+	}
+	dev_info(supplier, "be-csr: selector 4 gate reply=%d\n", gate);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(malibu_cpm_check_be_csr);
+#endif
+
 static int malibu_mbfs_power_on(struct generic_pm_domain *genpd)
 {
 	struct malibu_cpm_domain *domain = container_of(genpd, struct malibu_cpm_domain, genpd);
+	bool trace_be_gate = malibu_mbfs_trace_be_gate(domain);
 	bool on;
 	int ret;
 
@@ -1255,23 +1372,37 @@ static int malibu_mbfs_power_on(struct generic_pm_domain *genpd)
 			return ret;
 	}
 
+	if (trace_be_gate) {
+		ret = malibu_cpm_sample_be_gate(domain->cpm, "before-on");
+		if (ret)
+			return ret;
+	}
 	ret = malibu_mbfs_set_domain(domain, true);
-	if (!ret)
+	if (!ret) {
 		domain->powered_here = true;
+		if (trace_be_gate)
+			malibu_cpm_sample_be_gate(domain->cpm, "after-on");
+	}
 	return ret;
 }
 
 static int malibu_mbfs_power_off(struct generic_pm_domain *genpd)
 {
 	struct malibu_cpm_domain *domain = container_of(genpd, struct malibu_cpm_domain, genpd);
+	bool trace_be_gate = malibu_mbfs_trace_be_gate(domain);
 	int ret;
 
 	if (domain->lazy && !domain->powered_here)
 		return 0;
 
+	if (trace_be_gate)
+		malibu_cpm_sample_be_gate(domain->cpm, "before-off");
 	ret = malibu_mbfs_set_domain(domain, false);
-	if (!ret)
+	if (!ret) {
 		domain->powered_here = false;
+		if (trace_be_gate)
+			malibu_cpm_sample_be_gate(domain->cpm, "after-off");
+	}
 	return ret;
 }
 
