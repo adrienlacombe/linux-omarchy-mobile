@@ -42,6 +42,8 @@
 #define MALIBU_CPM_LSIOE_DOMAIN		5
 #define MALIBU_CPM_CLOCK_TIMEOUT_MS	1000
 #define MALIBU_CPM_RESET_TIMEOUT_MS	3000
+#define MALIBU_CPM_DISPLAY_DOMAIN	0x23
+#define MALIBU_CPM_DISPLAY_BE_CLOCK	0x04
 
 #define MALIBU_MBFS_DESTINATION		0x14
 #define MALIBU_MBFS_TIMEOUT_MS		10000
@@ -55,8 +57,11 @@
 #define MALIBU_MBFS_READ			0x70000000
 #define MALIBU_MBFS_WRITE		0x80000000
 #define MALIBU_MBFS_NAME_SIZE		16
-#define MALIBU_MBFS_DOMAIN_COUNT	(MALIBU_CPM_PD_UFS + 1)
+#define MALIBU_MBFS_DOMAIN_COUNT	(MALIBU_CPM_PD_DSI0 + 1)
 #define MALIBU_MBFS_NO_PARENT		-1
+#define MALIBU_MBFS_DISPLAY_WRAPPER_ID	0x08
+#define MALIBU_MBFS_DISPLAY_BE_ID	0x200
+#define MALIBU_MBFS_DISPLAY_DSI0_ID	0x203
 
 struct malibu_cpm {
 	struct device *dev;
@@ -964,6 +969,18 @@ static int malibu_cpm_register_domains(struct malibu_cpm *cpm)
 		[MALIBU_CPM_PD_UFS] = {
 			"HsioSUfs.v", 0x220, MALIBU_CPM_PD_UFS_PREP, .lazy = true,
 		},
+		[MALIBU_CPM_PD_DPU_WRAPPER] = {
+			"dpu.v", MALIBU_MBFS_DISPLAY_WRAPPER_ID, MALIBU_MBFS_NO_PARENT,
+			.lazy = true,
+		},
+		[MALIBU_CPM_PD_DPU_BE] = {
+			"DpuBe.v", MALIBU_MBFS_DISPLAY_BE_ID, MALIBU_CPM_PD_DPU_WRAPPER,
+			.lazy = true,
+		},
+		[MALIBU_CPM_PD_DSI0] = {
+			"DpuDsi0.v", MALIBU_MBFS_DISPLAY_DSI0_ID, MALIBU_CPM_PD_DPU_BE,
+			.lazy = true,
+		},
 	};
 	struct device *dev = cpm->dev;
 	struct malibu_cpm_domains *provider;
@@ -1181,7 +1198,7 @@ static int malibu_cpm_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret, "failed to register CPM resets\n");
 	ret = malibu_cpm_register_domains(cpm);
 	if (ret)
-		return dev_err_probe(dev, ret, "failed to register CPM USB power domains\n");
+		return dev_err_probe(dev, ret, "failed to register CPM power domains\n");
 
 	ret = malibu_cpm_register_usb2_rails(cpm);
 	if (ret)

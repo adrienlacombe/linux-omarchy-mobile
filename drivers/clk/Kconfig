@@ -113,7 +113,7 @@ config COMMON_CLK_GOOGLE_MALIBU_CPM
 	select REGULATOR
 	help
 	  Support firmware-managed gates, resets and power domains for
-	  the Google Malibu external USB controller and its I2C3 bus.
+	  the Google Malibu USB, I2C3, UFS and display controllers.
 	  The driver uses paired MBA queues to exchange messages with
 	  CPM firmware.
 
