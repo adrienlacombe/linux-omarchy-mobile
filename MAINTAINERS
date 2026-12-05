@@ -11236,6 +11236,7 @@ F:	include/dt-bindings/clock/google,malibu-cpm-io.h
 F:	include/dt-bindings/clock/google,zuma-acpm.h
 F:	include/dt-bindings/clock/google,zuma.h
 F:	include/dt-bindings/clock/google,zumapro*
+F:	include/linux/malibu-cpm.h
 K:	[gG]oogle.?[tT]ensor
 
 GPD FAN DRIVER
