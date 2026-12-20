@@ -180,6 +180,23 @@ static int ffa_version_check(u32 *version)
 		FFA_MINOR_VERSION(ver.a0));
 	*version = ffa_compatible_version_find(ver.a0);
 
+	/*
+	 * Some firmware implementations remember the version requested in the
+	 * first FFA_VERSION call instead of the negotiated version and use it
+	 * to select later response formats. Re-send the negotiated version
+	 * while only FFA_VERSION has been invoked; the FF-A specification
+	 * allows renewing the request until a non-FFA_VERSION call is made.
+	 */
+	if (*version != FFA_DRIVER_VERSION) {
+		invoke_ffa_fn((ffa_value_t){
+			      .a0 = FFA_VERSION, .a1 = *version,
+			      }, &ver);
+		if (ver.a0 != *version)
+			pr_warn("Failed to renegotiate FF-A version %u.%u\n",
+				FFA_MAJOR_VERSION(*version),
+				FFA_MINOR_VERSION(*version));
+	}
+
 	return 0;
 }
 
@@ -260,6 +277,8 @@ static int ffa_features(u32 func_feat_id, u32 input_props,
 #define FFA_PART_INFO_HAS_UUID_IN_RESP(version)	((version) > FFA_VERSION_1_0)
 #define FFA_PART_INFO_HAS_EXEC_STATE_IN_RESP(version)	\
 	((version) > FFA_VERSION_1_0)
+/* FF-A v1.1 partition info descriptor: id, exec_ctxt, properties, uuid */
+#define FFA_PART_INFO_DESC_SZ_1_1	24
 
 /* buffer must be sizeof(struct ffa_partition_info) * num_partitions */
 static int
@@ -291,6 +310,17 @@ __ffa_partition_info_get(u32 uuid0, u32 uuid1, u32 uuid2, u32 uuid3,
 		buf_sz = sz = partition_info.a3;
 		if (sz > sizeof(*buffer))
 			buf_sz = sizeof(*buffer);
+	} else if (partition_info.a3 == FFA_PART_INFO_DESC_SZ_1_1) {
+		/*
+		 * FF-A v1.0 descriptors are 8 bytes and x3 is reserved (MBZ)
+		 * in the v1.0 response, but some non-conformant firmware
+		 * returns the v1.1 descriptor size here when its stored FFA
+		 * version does not match the negotiated one. Honor the
+		 * reported v1.1 size so the RX buffer is not misparsed with
+		 * an 8-byte stride.
+		 */
+		buf_sz = FFA_PART_INFO_DESC_SZ_1_1;
+		sz = buf_sz;
 	} else {
 		buf_sz = sz = 8;
 	}
