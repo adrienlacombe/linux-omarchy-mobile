@@ -285,7 +285,9 @@ static int
 __ffa_partition_info_get(u32 uuid0, u32 uuid1, u32 uuid2, u32 uuid3,
 			 struct ffa_partition_info *buffer, int num_partitions)
 {
-	int idx, count, flags = 0, sz, buf_sz;
+	int idx, count, flags = 0, ret;
+	u32 desc_sz;
+	size_t sz = 8, buf_sz = 8;
 	ffa_value_t partition_info;
 
 	if (FFA_SUPPORTS_GET_COUNT_ONLY(drv_info->version) &&
@@ -303,14 +305,42 @@ __ffa_partition_info_get(u32 uuid0, u32 uuid1, u32 uuid2, u32 uuid3,
 		mutex_unlock(&drv_info->rx_lock);
 		return ffa_to_linux_errno((int)partition_info.a2);
 	}
+	if (partition_info.a0 != FFA_SUCCESS) {
+		mutex_unlock(&drv_info->rx_lock);
+		return -EOPNOTSUPP;
+	}
 
-	count = partition_info.a2;
+	/* The response fields are 32-bit registers of an SMC32 call. */
+	if ((u32)partition_info.a2 > INT_MAX) {
+		ret = -EINVAL;
+		goto out_rx_release;
+	}
+	count = (u32)partition_info.a2;
+
+	/*
+	 * A count-only response does not touch the RX buffer, so leave the
+	 * descriptor size and buffer capacity checks to the fetch call.
+	 */
+	if (flags & PARTITION_INFO_GET_RETURN_COUNT_ONLY) {
+		ret = count;
+		goto out_unlock;
+	}
+
+	if (!count) {
+		ret = 0;
+		goto out_rx_release;
+	}
 
 	if (FFA_PART_INFO_HAS_SIZE_IN_RESP(drv_info->version)) {
-		buf_sz = sz = partition_info.a3;
-		if (sz > sizeof(*buffer))
-			buf_sz = sizeof(*buffer);
-	} else if (partition_info.a3 == FFA_PART_INFO_DESC_SZ_1_1) {
+		desc_sz = (u32)partition_info.a3;
+		if (desc_sz < FFA_PART_INFO_DESC_SZ_1_1 ||
+		    desc_sz > drv_info->rxtx_bufsz) {
+			ret = -EINVAL;
+			goto out_rx_release;
+		}
+		sz = desc_sz;
+		buf_sz = FFA_PART_INFO_DESC_SZ_1_1;
+	} else if ((u32)partition_info.a3 == FFA_PART_INFO_DESC_SZ_1_1) {
 		/*
 		 * FF-A v1.0 descriptors are 8 bytes and x3 is reserved (MBZ)
 		 * in the v1.0 response, but some non-conformant firmware
@@ -319,13 +349,25 @@ __ffa_partition_info_get(u32 uuid0, u32 uuid1, u32 uuid2, u32 uuid3,
 		 * reported v1.1 size so the RX buffer is not misparsed with
 		 * an 8-byte stride.
 		 */
+		sz = FFA_PART_INFO_DESC_SZ_1_1;
 		buf_sz = FFA_PART_INFO_DESC_SZ_1_1;
-		sz = buf_sz;
 	} else {
-		buf_sz = sz = 8;
+		sz = 8;
+		buf_sz = 8;
 	}
 
-	if (buffer && count <= num_partitions)
+	if (buffer) {
+		/*
+		 * The descriptors were read from the RX buffer, so reject a
+		 * response that cannot fit in it or does not match the size
+		 * that the caller allocated for the count query.
+		 */
+		if (count > num_partitions ||
+		    count > drv_info->rxtx_bufsz / sz) {
+			ret = -EINVAL;
+			goto out_rx_release;
+		}
+
 		for (idx = 0; idx < count; idx++) {
 			struct ffa_partition_info_le {
 				__le16 id;
@@ -338,16 +380,19 @@ __ffa_partition_info_get(u32 uuid0, u32 uuid1, u32 uuid2, u32 uuid3,
 			buf->id = le16_to_cpu(rx_buf->id);
 			buf->exec_ctxt = le16_to_cpu(rx_buf->exec_ctxt);
 			buf->properties = le32_to_cpu(rx_buf->properties);
-			if (buf_sz > 8)
+			if (buf_sz >= FFA_PART_INFO_DESC_SZ_1_1)
 				import_uuid(&buf->uuid, (u8 *)&rx_buf->uuid);
 		}
+	}
 
+	ret = count;
+out_rx_release:
 	if (!(flags & PARTITION_INFO_GET_RETURN_COUNT_ONLY))
 		ffa_rx_release();
-
+out_unlock:
 	mutex_unlock(&drv_info->rx_lock);
 
-	return count;
+	return ret;
 }
 
 #define LAST_INDEX_MASK		GENMASK(15, 0)
@@ -384,22 +429,14 @@ __ffa_partition_info_get_regs(u32 uuid0, u32 uuid1, u32 uuid2, u32 uuid3,
 			      .a0 = FFA_PARTITION_INFO_GET_REGS,
 			      .a1 = (u64)uuid1 << 32 | uuid0,
 			      .a2 = (u64)uuid3 << 32 | uuid2,
-			      .a3 = start_idx | tag << 16,
+			      .a3 = (u64)start_idx | ((u64)tag << 16),
 			      }, &partition_info);
 
 		if (partition_info.a0 == FFA_ERROR)
 			return ffa_to_linux_errno((int)partition_info.a2);
-
-		if (!count)
-			count = PARTITION_COUNT(partition_info.a2);
-		if (!buffer || !num_parts) /* count only */
-			return count;
-		if (count > num_parts)
-			return -EINVAL;
-
-		cur_idx = CURRENT_INDEX(partition_info.a2);
-		if (cur_idx < start_idx || cur_idx >= count)
-			return -EINVAL;
+		if (partition_info.a0 != FFA_SUCCESS &&
+		    partition_info.a0 != FFA_FN64_SUCCESS)
+			return -EOPNOTSUPP;
 
 		buf_sz = PARTITION_INFO_SZ(partition_info.a2);
 		if (buf_sz % sizeof(*regs))
@@ -409,10 +446,27 @@ __ffa_partition_info_get_regs(u32 uuid0, u32 uuid1, u32 uuid2, u32 uuid3,
 		if (regs_per_desc < FFA_PART_INFO_GET_REGS_MIN_REGS_PER_DESC)
 			return -EINVAL;
 
+		/*
+		 * Validate the pagination metadata even for the count-only
+		 * query so a malformed response makes the caller fall back
+		 * to the legacy interface.
+		 */
+		if (!count)
+			count = PARTITION_COUNT(partition_info.a2);
+
+		cur_idx = CURRENT_INDEX(partition_info.a2);
+		if (cur_idx < start_idx || cur_idx >= count)
+			return -EINVAL;
+
 		nr_desc = cur_idx - start_idx + 1;
 		max_desc = (FFA_PART_INFO_GET_REGS_NUM_REGS -
 			    FFA_PART_INFO_GET_REGS_FIRST_REG) / regs_per_desc;
 		if (nr_desc > max_desc)
+			return -EINVAL;
+
+		if (!buffer || !num_parts) /* count only */
+			return count;
+		if (count > num_parts)
 			return -EINVAL;
 
 		buf_idx = buf - buffer;
@@ -454,17 +508,29 @@ ffa_partition_probe(const uuid_t *uuid, struct ffa_partition_info **buffer)
 	int count;
 	u32 uuid0_4[4];
 	bool reg_mode = false;
+	bool legacy_retry = false;
 	struct ffa_partition_info *pbuf;
 
-	if (!ffa_features(FFA_PARTITION_INFO_GET_REGS, 0, NULL, NULL))
+	/*
+	 * FFA_PARTITION_INFO_GET_REGS was introduced in FF-A v1.2. Older
+	 * firmware may report the feature as supported even when the call
+	 * is not implemented, so only use it for v1.2 and fall back to the
+	 * legacy interface if either register query fails.
+	 */
+	if (drv_info->version >= FFA_VERSION_1_2 &&
+	    !ffa_features(FFA_PARTITION_INFO_GET_REGS, 0, NULL, NULL))
 		reg_mode = true;
 
 	export_uuid((u8 *)uuid0_4, uuid);
-	if (reg_mode)
+retry:
+	if (reg_mode) {
 		count = __ffa_partition_info_get_regs(uuid0_4[0], uuid0_4[1],
 						      uuid0_4[2], uuid0_4[3],
 						      NULL, 0);
-	else
+		if (count <= 0)
+			reg_mode = false;
+	}
+	if (!reg_mode)
 		count = __ffa_partition_info_get(uuid0_4[0], uuid0_4[1],
 						 uuid0_4[2], uuid0_4[3],
 						 NULL, 0);
@@ -483,11 +549,32 @@ ffa_partition_probe(const uuid_t *uuid, struct ffa_partition_info **buffer)
 		count = __ffa_partition_info_get(uuid0_4[0], uuid0_4[1],
 						 uuid0_4[2], uuid0_4[3],
 						 pbuf, count);
-	if (count <= 0)
+	if (count <= 0) {
 		kfree(pbuf);
-	else
-		*buffer = pbuf;
+		if (reg_mode) {
+			/*
+			 * The register interface may fail only while fetching
+			 * the descriptors, e.g. due to malformed pagination
+			 * metadata or a changed partition set. Retry through
+			 * the legacy RX buffer interface.
+			 */
+			reg_mode = false;
+			goto retry;
+		}
+		/*
+		 * The legacy count query and descriptor fetch are not
+		 * atomic, so the partition set may grow between them and
+		 * the fetched count may no longer fit in pbuf. Re-query the
+		 * count and retry once.
+		 */
+		if (count == -EINVAL && !legacy_retry) {
+			legacy_retry = true;
+			goto retry;
+		}
+		return count;
+	}
 
+	*buffer = pbuf;
 	return count;
 }
 
