@@ -8,6 +8,7 @@
 
 /dts-v1/;
 
+#include <dt-bindings/leds/common.h>
 #include "gs101-pixel-common.dtsi"
 #include "gs101-bluejay-input.dtsi"
 #include "gs101-bluejay-wifi.dtsi"
@@ -151,5 +152,33 @@
 	firmware-suspend-log@fd90c000 {
 		reg = <0x0 0xfd90c000 0x00001000>;
 		no-map;
+	};
+};
+
+/*
+ * Rear flash LED: TI LM3644 at 0x63 on PERIC0 USI7, HWEN on gpp23-6, as
+ * stock's bluejay dtbo describes it and as on raven. Torch only, limited to
+ * 50 mA per output as on raven; stock's value is not known.
+ */
+&usi7 {
+	samsung,mode = <USI_MODE_I2C>;
+	status = "okay";
+};
+
+&hsi2c_7 {
+	clock-frequency = <370000>;
+	status = "okay";
+
+	led-controller@63 {
+		compatible = "ti,lm3644";
+		reg = <0x63>;
+		enable-gpios = <&gpp23 6 GPIO_ACTIVE_HIGH>;
+
+		led {
+			function = LED_FUNCTION_TORCH;
+			color = <LED_COLOR_ID_WHITE>;
+			led-sources = <1 2>;
+			led-max-microamp = <50000>;
+		};
 	};
 };
