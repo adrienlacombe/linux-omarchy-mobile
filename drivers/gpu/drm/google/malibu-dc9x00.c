@@ -1784,6 +1784,19 @@ static void malibu_dc9x00_pm_put(void *data)
 	pm_runtime_put_sync_suspend(dc->dev);
 }
 
+static int dc9x00_check_stage(int requested)
+{
+	if (requested < DC9X00_STAGE_SCAFFOLD || requested > DC9X00_STAGE_KMS)
+		return -EINVAL;
+
+	/* Grizzly lacks independent latch and fetch retirement evidence. */
+	if (requested != DC9X00_STAGE_SCAFFOLD &&
+	    of_machine_is_compatible("google,malibu-grizzly"))
+		return -EOPNOTSUPP;
+
+	return 0;
+}
+
 static int malibu_dc9x00_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1793,6 +1806,10 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 	unsigned long irq_flags = 0;
 	u32 be_iso;
 	int ret;
+
+	ret = dc9x00_check_stage(stage);
+	if (ret)
+		return dev_err_probe(dev, ret, "unsupported display stage %d\n", stage);
 
 	dc = devm_drm_dev_alloc(dev, &dc9x00_drm_driver, struct malibu_dc9x00, drm);
 	if (IS_ERR(dc))
