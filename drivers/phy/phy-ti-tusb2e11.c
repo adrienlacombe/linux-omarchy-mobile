@@ -72,35 +72,10 @@ struct tusb2e11 {
 /* Serialize callback entry with clearing a removed switch's private data. */
 static DEFINE_MUTEX(tusb2e11_role_lock);
 
-static int tusb2e11_start(struct tusb2e11 *tusb)
-{
-	unsigned int i;
-	int ret;
-
-	ret = regmap_clear_bits(tusb->regmap, TUSB2E11_GLOBAL_CONFIG,
-				TUSB2E11_GLOBAL_DISABLE_P1);
-	if (ret)
-		return ret;
-
-	for_each_set_bit(i, &tusb->tune_set, ARRAY_SIZE(tusb2e11_tunes)) {
-		ret = regmap_write(tusb->regmap, tusb2e11_tunes[i].reg,
-				   tusb->tune[i]);
-		if (ret)
-			return ret;
-	}
-
-	return 0;
-}
-
-static void tusb2e11_stop(struct tusb2e11 *tusb)
-{
-	regmap_set_bits(tusb->regmap, TUSB2E11_GLOBAL_CONFIG,
-			TUSB2E11_GLOBAL_DISABLE_P1);
-}
-
 static int tusb2e11_init(struct phy *phy)
 {
 	struct tusb2e11 *tusb = phy_get_drvdata(phy);
+	unsigned int i;
 	int ret;
 
 	ret = regulator_enable(tusb->vdd);
@@ -108,9 +83,22 @@ static int tusb2e11_init(struct phy *phy)
 		return ret;
 	fsleep(TUSB2E11_READY_US);
 
-	ret = tusb2e11_start(tusb);
+	ret = regmap_clear_bits(tusb->regmap, TUSB2E11_GLOBAL_CONFIG,
+				TUSB2E11_GLOBAL_DISABLE_P1);
 	if (ret)
-		regulator_disable(tusb->vdd);
+		goto err;
+
+	for_each_set_bit(i, &tusb->tune_set, ARRAY_SIZE(tusb2e11_tunes)) {
+		ret = regmap_write(tusb->regmap, tusb2e11_tunes[i].reg,
+				   tusb->tune[i]);
+		if (ret)
+			goto err;
+	}
+
+	return 0;
+
+err:
+	regulator_disable(tusb->vdd);
 	return ret;
 }
 
@@ -118,7 +106,9 @@ static int tusb2e11_exit(struct phy *phy)
 {
 	struct tusb2e11 *tusb = phy_get_drvdata(phy);
 
-	tusb2e11_stop(tusb);
+	regmap_set_bits(tusb->regmap, TUSB2E11_GLOBAL_CONFIG,
+			TUSB2E11_GLOBAL_DISABLE_P1);
+
 	return regulator_disable(tusb->vdd);
 }
 
@@ -176,7 +166,6 @@ static int tusb2e11_power_on(struct tusb2e11 *tusb)
 static int tusb2e11_set_role(struct usb_role_switch *sw, enum usb_role role)
 {
 	struct tusb2e11 *tusb;
-	int ret;
 
 	guard(mutex)(&tusb2e11_role_lock);
 	tusb = usb_role_switch_get_drvdata(sw);
@@ -185,14 +174,10 @@ static int tusb2e11_set_role(struct usb_role_switch *sw, enum usb_role role)
 
 	switch (role) {
 	case USB_ROLE_NONE:
-		tusb2e11_stop(tusb);
 		return tusb2e11_drop_votes(tusb, tusb->votes);
 	case USB_ROLE_HOST:
 	case USB_ROLE_DEVICE:
-		ret = tusb2e11_power_on(tusb);
-		if (ret)
-			return ret;
-		return tusb2e11_start(tusb);
+		return tusb2e11_power_on(tusb);
 	default:
 		return -EINVAL;
 	}
@@ -203,25 +188,6 @@ static const struct regmap_config tusb2e11_regmap_config = {
 	.val_bits = 8,
 	.max_register = 0xff,
 };
-
-static int tusb2e11_parse_tuning(struct tusb2e11 *tusb)
-{
-	struct device *dev = tusb->dev;
-	unsigned int i;
-	u32 val;
-
-	for (i = 0; i < ARRAY_SIZE(tusb2e11_tunes); i++) {
-		if (of_property_read_u32(dev->of_node, tusb2e11_tunes[i].prop, &val))
-			continue;
-		if (val > 0xff)
-			return dev_err_probe(dev, -EINVAL, "%s out of range\n",
-					     tusb2e11_tunes[i].prop);
-		tusb->tune[i] = val;
-		__set_bit(i, &tusb->tune_set);
-	}
-
-	return 0;
-}
 
 static int tusb2e11_probe_role(struct i2c_client *client, struct tusb2e11 *tusb)
 {
@@ -257,23 +223,34 @@ static int tusb2e11_probe(struct i2c_client *client)
 	struct device *dev = &client->dev;
 	struct phy_provider *provider;
 	struct tusb2e11 *tusb;
-	int ret;
+	unsigned int i;
+	u32 val;
 
 	tusb = devm_kzalloc(dev, sizeof(*tusb), GFP_KERNEL);
 	if (!tusb)
 		return -ENOMEM;
+
 	tusb->dev = dev;
+	/* Role-switch wiring only sequences supplies, without PHY register I/O. */
+	if (of_property_read_bool(dev->of_node, "usb-role-switch")) {
+		if (of_property_present(dev->of_node, "#phy-cells"))
+			return dev_err_probe(dev, -EINVAL, "ambiguous repeater wiring\n");
+		return tusb2e11_probe_role(client, tusb);
+	}
+
+	for (i = 0; i < ARRAY_SIZE(tusb2e11_tunes); i++) {
+		if (of_property_read_u32(dev->of_node, tusb2e11_tunes[i].prop, &val))
+			continue;
+		if (val > 0xff)
+			return dev_err_probe(dev, -EINVAL, "%s out of range\n",
+					     tusb2e11_tunes[i].prop);
+		tusb->tune[i] = val;
+		__set_bit(i, &tusb->tune_set);
+	}
 
 	tusb->regmap = devm_regmap_init_i2c(client, &tusb2e11_regmap_config);
 	if (IS_ERR(tusb->regmap))
 		return PTR_ERR(tusb->regmap);
-
-	ret = tusb2e11_parse_tuning(tusb);
-	if (ret)
-		return ret;
-
-	if (of_property_read_bool(dev->of_node, "usb-role-switch"))
-		return tusb2e11_probe_role(client, tusb);
 
 	tusb->vdd = devm_regulator_get(dev, "vdd3v3");
 	if (IS_ERR(tusb->vdd))
@@ -294,6 +271,7 @@ static void tusb2e11_remove(struct i2c_client *client)
 	struct tusb2e11 *tusb = i2c_get_clientdata(client);
 	int ret;
 
+	/* Only the role-switch path installs client data. */
 	if (!tusb)
 		return;
 
