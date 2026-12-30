@@ -43,6 +43,11 @@ properties:
               - qcom,maili-tcsrcc
           - const: qcom,hawi-tcsrcc
           - const: syscon
+      - items:
+          - enum:
+              - qcom,sm8635-tcsr
+          - const: qcom,sm8650-tcsr
+          - const: syscon
 
   clocks:
     items:
