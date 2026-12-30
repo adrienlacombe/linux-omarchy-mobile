@@ -34,6 +34,7 @@ properties:
               - qcom,shikra-trng
               - qcom,sm8450-trng
               - qcom,sm8550-trng
+              - qcom,sm8635-trng
               - qcom,sm8650-trng
               - qcom,sm8750-trng
               - qcom,x1e80100-trng
