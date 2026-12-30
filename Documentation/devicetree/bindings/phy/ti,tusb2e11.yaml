@@ -36,7 +36,7 @@ properties:
     description: 3.3 V supply
 
   vdd33-supply:
-    description: 3.3 V supply, held while the role switch is in host mode
+    description: 3.3 V supply, held for host and device roles
 
   vdd18-supply:
     description: 1.8 V nominal supply
@@ -93,11 +93,18 @@ allOf:
       required:
         - usb-role-switch
     then:
+      properties:
+        "#phy-cells": false
+        vdd3v3-supply: false
       required:
         - vdd33-supply
         - vdd18-supply
         - vdd-reset-supply
     else:
+      properties:
+        vdd33-supply: false
+        vdd18-supply: false
+        vdd-reset-supply: false
       required:
         - "#phy-cells"
         - vdd3v3-supply
