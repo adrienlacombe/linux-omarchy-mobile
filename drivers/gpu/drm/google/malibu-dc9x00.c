@@ -11,6 +11,7 @@
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/slab.h>
 #include <linux/timekeeping.h>
 
 #include <dt-bindings/clock/google,malibu-cpm-io.h>
@@ -24,8 +25,9 @@ static bool sample_be_csr;
 module_param(sample_be_csr, bool, 0400);
 MODULE_PARM_DESC(sample_be_csr, "Sample the Grizzly BE output mux once at probe");
 
-/* Set once the sample holds its reference, cleared by remove(). */
-static bool be_vote_held;
+struct malibu_dc9x00 {
+	bool be_vote_held;
+};
 
 static int malibu_dc9x00_check_be_layout(struct platform_device *pdev, int irq)
 {
@@ -112,8 +114,7 @@ static int malibu_dc9x00_sample_be_csr(struct platform_device *pdev, int irq)
 	value = readl(mux);
 	dev_info(dev, "be-csr: raw=0x%08x mono_ns=%llu\n", value, ktime_get_mono_fast_ns());
 
-	/* Hold BE across the driver core's runtime PM get/put at unbind. */
-	be_vote_held = true;
+	/* The caller takes ownership of the runtime PM reference. */
 	goto put_supplier;
 
 put_pm:
@@ -132,6 +133,7 @@ static irqreturn_t malibu_dc9x00_frame_start(int irq, void *data)
 static int malibu_dc9x00_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	struct malibu_dc9x00 *dc;
 	int irq, ret;
 
 	irq = platform_get_irq_byname(pdev, "frame-start");
@@ -151,19 +153,28 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "unexpected BE mux layout\n");
 
+	dc = devm_kzalloc(dev, sizeof(*dc), GFP_KERNEL);
+	if (!dc)
+		return -ENOMEM;
+
 	ret = malibu_dc9x00_sample_be_csr(pdev, irq);
 	if (ret)
 		return dev_err_probe(dev, ret, "BE CSR guard failed\n");
 
+	/* Hold BE across the driver core's runtime PM get/put at unbind. */
+	dc->be_vote_held = true;
+	platform_set_drvdata(pdev, dc);
 	return 0;
 }
 
 static void malibu_dc9x00_remove(struct platform_device *pdev)
 {
-	if (!be_vote_held)
+	struct malibu_dc9x00 *dc = platform_get_drvdata(pdev);
+
+	if (!dc || !dc->be_vote_held)
 		return;
 
-	be_vote_held = false;
+	dc->be_vote_held = false;
 	pm_runtime_put_sync(&pdev->dev);
 }
 
