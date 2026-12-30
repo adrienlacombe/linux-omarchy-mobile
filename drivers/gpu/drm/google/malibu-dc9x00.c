@@ -138,13 +138,13 @@ static void malibu_dc9x00_release_be(struct malibu_dc9x00 *dc)
  * unmask cannot latch the source behind our back. Leaves the vote held for
  * the caller, and drops the CPM reference before returning success.
  */
-static int malibu_dc9x00_be_claim(struct platform_device *pdev, int irq, u32 end)
+static int malibu_dc9x00_be_claim(struct platform_device *pdev, int irq)
 {
 	struct irq_data *irq_data = irq_get_irq_data(irq);
 	struct malibu_dc9x00 *dc = platform_get_drvdata(pdev);
 	struct platform_device *cpm, *sgia;
 	struct of_phandle_args domain;
-	struct resource *sgia_res, *res;
+	struct resource *sgia_res;
 	struct device *dev = &pdev->dev;
 	bool masked;
 	int ret;
@@ -161,11 +161,7 @@ static int malibu_dc9x00_be_claim(struct platform_device *pdev, int irq, u32 end
 	if (ret)
 		return ret;
 
-	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
-	if (!res || res->start != MALIBU_DC9X00_BASE ||
-	    res->end + 1 < end + sizeof(u32))
-		return -EINVAL;
-
+	/* The layout, including the window bound, was checked in probe. */
 	ret = of_parse_phandle_with_args(dev->of_node, "power-domains",
 					 "#power-domain-cells", 0, &domain);
 	if (ret)
@@ -214,7 +210,7 @@ static int malibu_dc9x00_sample_be_csr(struct platform_device *pdev, int irq)
 	u32 value;
 	int ret;
 
-	ret = malibu_dc9x00_be_claim(pdev, irq, MALIBU_BE_MUX_ADDR);
+	ret = malibu_dc9x00_be_claim(pdev, irq);
 	if (ret)
 		return ret;
 
@@ -251,7 +247,7 @@ static int malibu_dc9x00_sample_be_irq(struct platform_device *pdev, int irq)
 	u32 enable, pending, overflow;
 	int ret;
 
-	ret = malibu_dc9x00_be_claim(pdev, irq, MALIBU_BE_ISOLATION);
+	ret = malibu_dc9x00_be_claim(pdev, irq);
 	if (ret)
 		return ret;
 
@@ -318,8 +314,42 @@ release:
 
 static irqreturn_t malibu_dc9x00_frame_start(int irq, void *data)
 {
-	/* The BE status and acknowledgment path is not qualified yet. */
-	return IRQ_NONE;
+	struct malibu_dc9x00 *dc = data;
+	bool handled = false;
+	u32 pending, overflow;
+
+	/* Nothing is mapped or armed without the bank sample. */
+	if (!dc->be_pending)
+		return IRQ_NONE;
+
+	pending = readl(dc->be_pending);
+	if (!(pending & BIT(0))) {
+		dev_dbg(dc->dev, "frame-start irq %d pending=0x%08x not ours\n",
+			irq, pending);
+	} else {
+		/* Acknowledge primary bit 0 before returning an event. */
+		malibu_dc9x00_be_ack(dc->be_pending);
+		handled = true;
+		dev_info_once(dc->dev, "frame-start irq %d first event handled\n",
+			      irq);
+		dev_dbg(dc->dev, "frame-start irq %d pending=0x%08x acknowledged\n",
+			irq, pending);
+	}
+
+	/*
+	 * The input is level: it stays asserted until every source latch is
+	 * cleared. An overflow ack is still work, so it counts as handled and
+	 * leaves the spurious counter and the disable depth alone.
+	 */
+	overflow = readl(dc->be_overflow);
+	if (overflow & BIT(0)) {
+		malibu_dc9x00_be_ack(dc->be_overflow);
+		dev_dbg(dc->dev, "frame-start irq %d overflow=0x%08x acknowledged\n",
+			irq, overflow);
+		handled = true;
+	}
+
+	return handled ? IRQ_HANDLED : IRQ_NONE;
 }
 
 static int malibu_dc9x00_probe(struct platform_device *pdev)
@@ -379,6 +409,7 @@ static int malibu_dc9x00_probe(struct platform_device *pdev)
 
 static void malibu_dc9x00_remove(struct platform_device *pdev)
 {
+	/* Raises the leaf's depth and, if the bank was sampled, clears it. */
 	malibu_dc9x00_release_be(platform_get_drvdata(pdev));
 }
 
