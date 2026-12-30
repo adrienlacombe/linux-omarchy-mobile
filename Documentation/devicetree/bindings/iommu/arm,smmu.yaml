@@ -70,6 +70,7 @@ properties:
               - qcom,sm8350-smmu-500
               - qcom,sm8450-smmu-500
               - qcom,sm8550-smmu-500
+              - qcom,sm8635-smmu-500
               - qcom,sm8650-smmu-500
               - qcom,sm8750-smmu-500
               - qcom,x1e80100-smmu-500
@@ -643,6 +644,7 @@ allOf:
                 - qcom,sm8350-smmu-500
                 - qcom,sm8450-smmu-500
                 - qcom,sm8550-smmu-500
+                - qcom,sm8635-smmu-500
                 - qcom,sm8650-smmu-500
                 - qcom,sm8750-smmu-500
                 - qcom,x1e80100-smmu-500
