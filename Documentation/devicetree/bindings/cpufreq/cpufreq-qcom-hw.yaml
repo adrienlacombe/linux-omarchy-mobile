@@ -52,6 +52,7 @@ properties:
               - qcom,sm8350-cpufreq-epss
               - qcom,sm8450-cpufreq-epss
               - qcom,sm8550-cpufreq-epss
+              - qcom,sm8635-cpufreq-epss
               - qcom,sm8650-cpufreq-epss
           - const: qcom,cpufreq-epss
 
@@ -179,6 +180,7 @@ allOf:
               - qcom,sm8350-cpufreq-epss
               - qcom,sm8450-cpufreq-epss
               - qcom,sm8550-cpufreq-epss
+              - qcom,sm8635-cpufreq-epss
     then:
       properties:
         reg:
