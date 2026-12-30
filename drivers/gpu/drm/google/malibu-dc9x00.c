@@ -6,6 +6,7 @@
 #include <linux/irq.h>
 #include <linux/irqdomain.h>
 #include <linux/malibu-cpm.h>
+#include <linux/malibu-sgia.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
@@ -18,7 +19,6 @@
 #define MALIBU_DC9X00_BASE	0x0f600000
 #define MALIBU_BE_MUX_ADDR	0x0f6d4004
 #define MALIBU_BE_SGIA_BASE	0x0f46e020
-#define MALIBU_BE_FRAME_START	4
 
 static bool sample_be_csr;
 module_param(sample_be_csr, bool, 0400);
@@ -54,7 +54,7 @@ static int malibu_dc9x00_check_be_layout(struct platform_device *pdev, int irq, 
 	if (!res || res->start != MALIBU_DC9X00_BASE || res->end + 1 < end + sizeof(u32))
 		return -EINVAL;
 
-	if (!irq_data || irqd_to_hwirq(irq_data) != MALIBU_BE_FRAME_START || !irq_data->domain)
+	if (!irq_data || irqd_to_hwirq(irq_data) != MALIBU_SGIA_BE_FRAME_START || !irq_data->domain)
 		return -EINVAL;
 	if (!of_device_is_compatible(irq_domain_get_of_node(irq_data->domain),
 				     "google,malibu-level-sgia"))

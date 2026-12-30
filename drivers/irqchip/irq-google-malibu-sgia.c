@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+#include <linux/array_size.h>
 #include <linux/bitops.h>
 #include <linux/device.h>
 #include <linux/interrupt.h>
@@ -8,6 +9,7 @@
 #include <linux/irqchip/chained_irq.h>
 #include <linux/irqdomain.h>
 #include <linux/limits.h>
+#include <linux/malibu-sgia.h>
 #include <linux/malibu-ufs-psm.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -26,15 +28,31 @@
  * address there silently turns the trace off.
  */
 #define MALIBU_SGIA_UFS_BASE		0x3c272040
+#define MALIBU_SGIA_BE_BASE		0x0f46e020
 
 struct malibu_sgia {
 	void __iomem *base;
+	struct device *dev;
 	struct irq_domain *domain;
 	raw_spinlock_t lock;
 	u32 enabled;
 	int parent_irq;
 	bool pulse;
+	bool be_inputs;
 };
+
+/* Input 4 is BE frame-start on the inner aggregator only. */
+static const char * const malibu_be_input_names[] = {
+	[MALIBU_SGIA_BE_FRAME_START] = "dpu-be-frame-start",
+};
+
+static const char *malibu_sgia_input_name(const struct malibu_sgia *sgia,
+					  unsigned long input)
+{
+	if (!sgia->be_inputs || input >= ARRAY_SIZE(malibu_be_input_names))
+		return "unknown";
+	return malibu_be_input_names[input] ? : "unknown";
+}
 
 static void malibu_sgia_set_enabled(struct irq_data *data, bool enable)
 {
@@ -102,6 +120,8 @@ static int malibu_sgia_map(struct irq_domain *domain, unsigned int irq,
 {
 	struct malibu_sgia *sgia = domain->host_data;
 
+	dev_dbg(sgia->dev, "input %lu (%s) routed to Linux IRQ %u\n", hwirq,
+		malibu_sgia_input_name(sgia, hwirq), irq);
 	irq_set_chip_data(irq, sgia);
 	irq_set_chip_and_handler(irq, &malibu_sgia_chip, handle_fasteoi_irq);
 	irq_set_status_flags(irq, IRQ_NOPROBE | (sgia->pulse ? 0 : IRQ_LEVEL));
@@ -198,6 +218,7 @@ static int malibu_sgia_probe(struct platform_device *pdev)
 	sgia = devm_kzalloc(dev, sizeof(*sgia), GFP_KERNEL);
 	if (!sgia)
 		return -ENOMEM;
+	sgia->dev = dev;
 	sgia->parent_irq = parent_irq;
 
 	sgia->base = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
@@ -210,6 +231,7 @@ static int malibu_sgia_probe(struct platform_device *pdev)
 	if (of_property_present(dev->of_node, "power-domains") && !dev->pm_domain)
 		return dev_err_probe(dev, -ENODEV, "missing interrupt aggregator power domain\n");
 
+	sgia->be_inputs = res->start == MALIBU_SGIA_BE_BASE;
 	trace_ufs = res->start == MALIBU_SGIA_UFS_BASE && malibu_ufs_map_psms(dev, &ufs_psm);
 	ret = devm_pm_runtime_enable(dev);
 	if (ret) {
