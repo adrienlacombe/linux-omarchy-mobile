@@ -11599,6 +11599,7 @@ static void ufshcd_abort_init(struct ufs_hba *hba)
 		hba->ufshcd_state = UFSHCD_STATE_ERROR;
 	disable_work_sync(&hba->eh_work);
 	disable_work_sync(&hba->eeh_work);
+	ufs_hwmon_remove(hba);
 
 	ufshcd_hold(hba);
 	ufshcd_writel(hba, 0, REG_INTERRUPT_ENABLE);
