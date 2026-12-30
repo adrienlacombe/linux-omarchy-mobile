@@ -141,6 +141,26 @@ properties:
       - buck-11s
       - buck-13s
 
+  gpio:
+    type: object
+    description: GPIOs of the DA9188 PMIC, google,da9188-gpio.
+
+  vgpio:
+    type: object
+    description: Virtual GPIOs of the DA9188 PMIC, google,da9188-vgpio.
+
+  rtc:
+    type: object
+    description: Real-time clock of the DA9188 PMIC, google,da9188-rtc.
+
+  ntc-thermal:
+    type: object
+    description: Board thermistors, google,malibu-cpm-ntc.
+
+  tmu-thermal:
+    type: object
+    description: On-die temperature sensors, google,malibu-cpm-tmu.
+
 $defs:
   ufs-rail:
     $ref: /schemas/regulator/regulator.yaml#
