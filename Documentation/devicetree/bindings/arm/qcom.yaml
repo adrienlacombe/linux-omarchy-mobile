@@ -1175,6 +1175,11 @@ properties:
 
       - items:
           - enum:
+              - xiaomi,muyu
+          - const: qcom,sm8635
+
+      - items:
+          - enum:
               - ayaneo,pocket-s2
               - qcom,sm8650-hdk
               - qcom,sm8650-mtp
