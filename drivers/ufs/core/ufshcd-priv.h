@@ -19,7 +19,8 @@ static inline bool ufshcd_is_read_only(struct ufs_hba *hba)
 
 static inline bool ufshcd_is_user_access_allowed(struct ufs_hba *hba)
 {
-	return !hba->shutting_down && !READ_ONCE(hba->platform_recovery_failed);
+	return !hba->shutting_down && !READ_ONCE(hba->platform_recovery_failed) &&
+		!IS_ERR_OR_NULL(READ_ONCE(hba->ufs_device_wlun));
 }
 
 void ufshcd_schedule_eh_work(struct ufs_hba *hba);
