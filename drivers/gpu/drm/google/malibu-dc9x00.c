@@ -114,7 +114,7 @@ static int malibu_dc9x00_sample_be_csr(struct platform_device *pdev, int irq)
 
 	/* Hold BE across the driver core's runtime PM get/put at unbind. */
 	be_vote_held = true;
-	return 0;
+	goto put_supplier;
 
 put_pm:
 	pm_runtime_put_sync(dev);
