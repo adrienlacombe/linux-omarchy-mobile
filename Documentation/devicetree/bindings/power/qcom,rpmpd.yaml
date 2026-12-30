@@ -79,6 +79,10 @@ properties:
           - enum:
               - qcom,maili-rpmhpd
           - const: qcom,hawi-rpmhpd
+      - items:
+          - enum:
+              - qcom,sm8635-rpmhpd
+          - const: qcom,sm8550-rpmhpd
 
   '#power-domain-cells':
     const: 1
