@@ -52,7 +52,10 @@
 		};
 	};
 
-	/* Keep the case-sensitive path used by the bootloader console fixup. */
+	/*
+	 * Keep the upper-case unit address. The bootloader looks up this
+	 * exact path when applying the console fixup.
+	 */
 	pinctrl@3BCE0000 {
 		reg = <0x0 0x3bce0000 0x0 0x44000>;
 		status = "disabled";
@@ -77,8 +80,6 @@
 
 &cpm {
 	usb2_rails: regulators {
-		status = "disabled";
-
 		ldo_19m: ldo-19m {
 			regulator-name = "ldo_19m";
 			regulator-min-microvolt = <3300000>;
@@ -114,7 +115,11 @@
 };
 
 &spmi_cpm {
-	/* The bootloader updates this connector by its full DT path. */
+	/*
+	 * Keep the factory node name for the bootloader's connector fixup.
+	 * It uses the full path, including the legacy MAX77759 name.
+	 * The compatible identifies the actual MAX77779 controller.
+	 */
 	tcpc: max77759tcpc-spmi@4 {
 		compatible = "maxim,max77779-tcpc-spmi";
 		reg = <4 0>;
