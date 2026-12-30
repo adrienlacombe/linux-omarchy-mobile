@@ -44,16 +44,31 @@ config DRM_GS_DECON
 	  will be called gs-decon.
 
 config DRM_GOOGLE_MALIBU_DC9X00
-	tristate "Google Malibu DC9x00 frame-start IRQ scaffold"
-	depends on DRM && OF && (ARM64 || COMPILE_TEST)
+	tristate "Google Malibu DC9x00 frame-start IRQ and offline DRM device"
+	depends on DRM && OF && MMU && (ARM64 || COMPILE_TEST)
+	select DRM_GEM_DMA_HELPER
+	select DRM_KMS_HELPER
 	help
 	  Reserve the output-0 frame-start IRQ on Google Malibu for display
-	  bring-up. The IRQ remains masked until the controller can safely
-	  check and acknowledge the source. The driver does not enable scanout.
+	  bring-up. The IRQ stays masked until the controller can safely
+	  check and acknowledge the source.
 
 	  With sample_be_csr=1 the driver also reads the BE output mux once
 	  at probe. That needs display_be_selector4_gate=1 in the Malibu CPM
 	  clock driver, and is refused when display_wrapper=1 is set there.
+
+	  The driver also allocates a DRM device with one fixed Grizzly pipe,
+	  so that the mode, format and pitch can be validated offline, and
+	  the kms module parameter registers it. That is unconditional, so
+	  every build pays for one struct drm_device plus the
+	  DRM_KMS_HELPER, DRM_GEM_DMA_HELPER and MMU pulls above.
+	  Enable/update only record state: no display engine, DSI0 host or
+	  PHY register is programmed, and there is no vblank accounting or
+	  fence yet.
+
+	  Set kms=1 to register the DRM device. On a machine that is not a
+	  Grizzly it warns and skips only the registration, leaving the IRQ
+	  scaffold.
 
 	  To build this driver as a module, choose M here. The module is
 	  called malibu-dc9x00.
