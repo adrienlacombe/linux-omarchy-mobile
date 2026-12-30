@@ -11221,11 +11221,11 @@ F:	drivers/gpu/drm/google/malibu-dc9x00.c
 F:	drivers/irqchip/irq-google-malibu-sgia.c
 F:	drivers/mailbox/google-malibu-mba.c
 F:	drivers/phy/phy-google-malibu-cdphy.c
+F:	drivers/phy/phy-ti-tusb2e11.c
 F:	drivers/pinctrl/pinctrl-google-malibu-hsios.c
 F:	drivers/pinctrl/pinctrl-google-malibu-lsioe.c
 F:	drivers/spmi/spmi-google-malibu.c
 F:	drivers/usb/dwc3/dwc3-google-malibu.c
-F:	drivers/usb/misc/tusb2e11.c
 F:	drivers/usb/typec/tcpm/tcpci_maxim_spmi.c
 F:	drivers/watchdog/google-malibu-wdt.c
 N:	google,malibu
