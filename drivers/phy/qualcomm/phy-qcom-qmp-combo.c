@@ -4462,7 +4462,32 @@ static int __maybe_unused qmp_combo_runtime_resume(struct device *dev)
 	return 0;
 }
 
+static int __maybe_unused qmp_combo_resume(struct device *dev)
+{
+	struct qmp_combo *qmp = dev_get_drvdata(dev);
+	int ret;
+
+	/* The clocks are off if the PHY was runtime suspended before */
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret)
+		return ret;
+
+	/*
+	 * The DP block can lose its registers in system sleep, also when DP
+	 * keeps the PHY initialized. Nothing else sets up AUX again then.
+	 */
+	mutex_lock(&qmp->phy_mutex);
+	if (qmp->dp_init_count)
+		qmp->cfg->dp_aux_init(qmp);
+	mutex_unlock(&qmp->phy_mutex);
+
+	pm_runtime_put(dev);
+
+	return 0;
+}
+
 static const struct dev_pm_ops qmp_combo_pm_ops = {
+	SET_SYSTEM_SLEEP_PM_OPS(NULL, qmp_combo_resume)
 	SET_RUNTIME_PM_OPS(qmp_combo_runtime_suspend,
 			   qmp_combo_runtime_resume, NULL)
 };
