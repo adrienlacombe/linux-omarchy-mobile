@@ -87,6 +87,7 @@ properties:
               - qcom,sm8350-tsens
               - qcom,sm8450-tsens
               - qcom,sm8550-tsens
+              - qcom,sm8635-tsens
               - qcom,sm8650-tsens
               - qcom,sm8750-tsens
               - qcom,x1e80100-tsens
