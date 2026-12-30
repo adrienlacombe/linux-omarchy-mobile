@@ -27,9 +27,6 @@ allOf:
           contains:
             const: google,malibu-i2c
     then:
-      properties:
-        power-domains:
-          maxItems: 1
       required:
         - power-domains
 
@@ -82,6 +79,9 @@ properties:
       - const: pclk
 
   resets:
+    maxItems: 1
+
+  power-domains:
     maxItems: 1
 
   clock-frequency:
