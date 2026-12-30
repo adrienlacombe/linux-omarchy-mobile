@@ -1574,6 +1574,9 @@ int malibu_cpm_check_be_csr(struct device *supplier)
 		return -EOPNOTSUPP;
 
 	guard(device)(supplier);
+	if (supplier->driver != &malibu_cpm_driver.driver)
+		return -ENODEV;
+
 	cpm = dev_get_drvdata(supplier);
 	if (!cpm || !cpm->mbfs_root)
 		return -ENODEV;
