@@ -37,6 +37,11 @@ properties:
   '#reset-cells':
     const: 1
 
+  interrupt-controller: true
+
+  '#interrupt-cells':
+    const: 2
+
   '#power-domain-cells':
     const: 1
     description: |
@@ -156,3 +161,16 @@ required:
   - '#reset-cells'
 
 additionalProperties: false
+
+examples:
+  - |
+    system-controller {
+        compatible = "google,malibu-cpm-io";
+        mboxes = <&cpm_tx 0>, <&cpm_rx 0>;
+        mbox-names = "tx", "rx";
+        #clock-cells = <1>;
+        #reset-cells = <1>;
+        #power-domain-cells = <1>;
+        interrupt-controller;
+        #interrupt-cells = <2>;
+    };
