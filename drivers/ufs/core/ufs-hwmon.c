@@ -10,6 +10,9 @@
 #include <ufs/ufshcd.h>
 #include "ufshcd-priv.h"
 
+/* The header stubs cover the symbol-off case; here come the real ones. */
+#if IS_ENABLED(CONFIG_SCSI_UFS_HWMON)
+
 struct ufs_hwmon_data {
 	struct ufs_hba *hba;
 	u8 mask;
@@ -169,6 +172,10 @@ void ufs_hwmon_probe(struct ufs_hba *hba, u8 mask)
 	struct ufs_hwmon_data *data;
 	struct device *hwmon;
 
+	/* Reinitialization may fetch the device descriptor again. */
+	if (hba->hwmon_device)
+		return;
+
 	data = kzalloc_obj(*data);
 	if (!data)
 		return;
@@ -210,3 +217,4 @@ void ufs_hwmon_notify_event(struct ufs_hba *hba, u8 ee_mask)
 	if (ee_mask & MASK_EE_TOO_LOW_TEMP)
 		hwmon_notify_event(hba->hwmon_device, hwmon_temp, hwmon_temp_min_alarm, 0);
 }
+#endif /* IS_ENABLED(CONFIG_SCSI_UFS_HWMON) */
