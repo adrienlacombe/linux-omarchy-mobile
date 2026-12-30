@@ -80,6 +80,7 @@ properties:
           - qcom,scm-sm8350
           - qcom,scm-sm8450
           - qcom,scm-sm8550
+          - qcom,scm-sm8635
           - qcom,scm-sm8650
           - qcom,scm-sm8750
           - qcom,scm-qcs404
