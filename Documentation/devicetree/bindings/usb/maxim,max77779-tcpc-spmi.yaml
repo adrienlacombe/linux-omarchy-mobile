@@ -15,11 +15,9 @@ description: |
   reports changes through a level-low alert and controls the USB2 data
   switch before requesting the local device session.
 
-  That single mode is enforced at probe, so the connector child has to be
-  a bare `usb-c-connector`: `pd-disable` and `typec-power-opmode =
-  "default"` present, `self-powered` absent, and no `ports`/`port` graph
-  (the data-role is not routed through a Type-C mux yet). A node that
-  grows any of them fails the probe, not only dtbs_check.
+  The connector describes a bus-powered sink with default USB current
+  and Power Delivery disabled. The binding excludes port and ports nodes.
+  The driver checks the connector properties and rejects graph endpoints.
 
 properties:
   compatible:
