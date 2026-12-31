@@ -149,6 +149,12 @@ struct pvr_laguna_data {
 	struct clk *pf_state_clk;
 	unsigned long core_freq_hz;
 	struct devfreq *devfreq;
+	/* Job occupancy for devfreq, protected by load_lock. */
+	spinlock_t load_lock;
+	unsigned int active_jobs;
+	u64 window_start;
+	u64 busy_start;
+	u64 busy_ns;
 	struct thermal_cooling_device *cooling;
 
 	/* Reserved memory carveout (gpu_fw@b9f00000, no-map). */
@@ -246,6 +252,7 @@ void pvr_laguna_fw_health_check_irq(struct pvr_device *pvr_dev);
 int pvr_laguna_wait_pow_off(struct pvr_device *pvr_dev);
 void pvr_laguna_slc_program_lut(struct pvr_device *pvr_dev);
 int pvr_laguna_mba_send_msg(struct pvr_device *pvr_dev, u32 client_idx, u32 msg);
+void pvr_laguna_job_active(struct pvr_laguna_data *laguna, bool active);
 unsigned long pvr_laguna_get_core_clk_rate(const struct pvr_device *pvr_dev);
 
 void *pvr_laguna_fw_shared_vaddr(struct pvr_device *pvr_dev, u32 fw_offset);
