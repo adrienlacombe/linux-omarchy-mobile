@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+/*
+ * Samsung Galaxy S7 (herolte, SM-G930) device tree source
+ *
+ * Copyright (c) 2025 Ivaylo Ivanov <ivo.ivanov.ivanov1@gmail.com>
+ */
+
+/dts-v1/;
+#include "exynos8890.dtsi"
+
+/ {
+	model = "Samsung Galaxy S7 (SM-G930)";
+	compatible = "samsung,herolte", "samsung,exynos8890";
+	chassis-type = "handset";
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <1>;
+		ranges;
+
+		/* Set up by S-Boot, passed as s3cfb.bootloaderfb=0xe2a00000 */
+		framebuffer: framebuffer@e2a00000 {
+			compatible = "simple-framebuffer";
+			reg = <0 0xe2a00000 (1440 * 2560 * 4)>;
+			width = <1440>;
+			height = <2560>;
+			stride = <(1440 * 4)>;
+			format = "a8r8g8b8";
+		};
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x7e400000>,
+		      <0x8 0x80000000 0x80000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <1>;
+		ranges;
+
+		/* S-Boot debug/log areas (ess, tima log, avc log, summary) */
+		sec-debug@91200000 {
+			reg = <0 0x91200000 0xe00000>;
+			no-map;
+		};
+
+		/* Same layout as the TWRP 3.18 kernel: readable from /sys/fs/pstore */
+		ramoops@92000000 {
+			compatible = "ramoops";
+			reg = <0 0x92000000 0x200000>;
+			record-size = <0x80000>;
+			console-size = <0x1000>;
+			/* dmesg = 3 x 0x80000 so console lands at 0x92180000 like 3.18 */
+			ftrace-size = <0x40000>;
+			pmsg-size = <0x1000>;
+		};
+
+		sec-log@92200000 {
+			reg = <0 0x92200000 0xea0000>;
+			no-map;
+		};
+
+		tima@b1000000 {
+			reg = <0 0xb1000000 0x200000>;
+			no-map;
+		};
+
+		cont_splash_mem: framebuffer@e2a00000 {
+			reg = <0 0xe2a00000 (1440 * 2560 * 4)>;
+			no-map;
+		};
+
+		modem-if@f0000000 {
+			reg = <0 0xf0000000 0x8800000>;
+			no-map;
+		};
+
+		secure-camera@fc000000 {
+			reg = <0 0xfc000000 0x1c00000>;
+			no-map;
+		};
+	};
+};
