@@ -2506,6 +2506,7 @@ int ufshcd_copy_query_response(struct ufs_hba *hba, struct ufshcd_lrb *lrbp)
 /**
  * ufshcd_hba_capabilities - Read controller capabilities
  * @hba: per adapter instance
+ * @link_only: true to skip inline-crypto capability initialization
  *
  * Return: 0 on success, negative on error.
  */
