@@ -823,6 +823,9 @@ enum ufshcd_quirks {
 
 	/* Verify bRefClkFreq against the host clock without changing it. */
 	UFSHCD_QUIRK_READ_ONLY_REF_CLK				= 1 << 29,
+
+	/* Enforce read-only block devices and reject mutating SCSI/UFS writes. */
+	UFSHCD_QUIRK_READ_ONLY					= 1 << 30,
 };
 
 enum ufshcd_caps {

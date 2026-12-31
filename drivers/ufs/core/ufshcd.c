@@ -398,7 +398,7 @@ static void ufshcd_disable_intr(struct ufs_hba *hba, u32 intrs)
 
 static void ufshcd_configure_wb(struct ufs_hba *hba)
 {
-	if (!ufshcd_is_wb_allowed(hba))
+	if ((hba->quirks & UFSHCD_QUIRK_READ_ONLY) || !ufshcd_is_wb_allowed(hba))
 		return;
 
 	ufshcd_wb_toggle(hba, true);
@@ -3087,6 +3087,33 @@ static int ufshcd_init_cmd_priv(struct Scsi_Host *host, struct scsi_cmnd *cmd)
 	return 0;
 }
 
+static bool ufshcd_is_write_cmd(const struct scsi_cmnd *cmd)
+{
+	if (cmd->sc_data_direction == DMA_TO_DEVICE)
+		return true;
+
+	switch (cmd->cmnd[0]) {
+	case FORMAT_UNIT:
+	case SYNCHRONIZE_CACHE:
+	case SYNCHRONIZE_CACHE_16:
+	case UNMAP:
+	case WRITE_6:
+	case WRITE_10:
+	case WRITE_12:
+	case WRITE_16:
+	case WRITE_VERIFY:
+	case WRITE_VERIFY_12:
+	case WRITE_VERIFY_16:
+	case WRITE_SAME:
+	case WRITE_SAME_16:
+	case WRITE_BUFFER:
+	case SECURITY_PROTOCOL_OUT:
+		return true;
+	default:
+		return false;
+	}
+}
+
 /**
  * ufshcd_queuecommand - main entry point for SCSI requests
  * @host: SCSI host pointer
@@ -3141,6 +3168,13 @@ static enum scsi_qc_status ufshcd_queuecommand(struct Scsi_Host *host,
 		goto out;
 	case UFSHCD_STATE_ERROR:
 		set_host_byte(cmd, DID_ERROR);
+		scsi_done(cmd);
+		goto out;
+	}
+
+	if (unlikely((hba->quirks & UFSHCD_QUIRK_READ_ONLY) &&
+		     ufshcd_is_write_cmd(cmd))) {
+		scsi_build_sense(cmd, 0, DATA_PROTECT, 0x27, 0x00);
 		scsi_done(cmd);
 		goto out;
 	}
@@ -5664,6 +5698,11 @@ static int ufshcd_sdev_configure(struct scsi_device *sdev,
 	 */
 	sdev->silence_suspend = 1;
 
+	if (hba->quirks & UFSHCD_QUIRK_READ_ONLY) {
+		sdev->force_read_only = 1;
+		sdev->no_write_same = 1;
+	}
+
 	if (hba->vops && hba->vops->config_scsi_dev)
 		hba->vops->config_scsi_dev(sdev);
 
@@ -6313,6 +6352,9 @@ out:
  */
 static void ufshcd_force_reset_auto_bkops(struct ufs_hba *hba)
 {
+	if (hba->quirks & UFSHCD_QUIRK_READ_ONLY)
+		return;
+
 	if (ufshcd_keep_autobkops_enabled_except_suspend(hba)) {
 		hba->auto_bkops_enabled = false;
 		hba->ee_ctrl_mask |= MASK_EE_URGENT_BKOPS;
@@ -9270,7 +9312,8 @@ static void ufshcd_set_timestamp_attr(struct ufs_hba *hba)
 	u64 ts_ns;
 	int err;
 
-	if (dev_info->wspecversion < 0x400 ||
+	if ((hba->quirks & UFSHCD_QUIRK_READ_ONLY) ||
+	    dev_info->wspecversion < 0x400 ||
 	    hba->dev_quirks & UFS_DEVICE_QUIRK_NO_TIMESTAMP_SUPPORT)
 		return;
 
