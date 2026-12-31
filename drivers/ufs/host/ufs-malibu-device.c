@@ -4,6 +4,7 @@
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/gpio/consumer.h>
+#include <linux/ktime.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/regulator/consumer.h>
 
@@ -13,6 +14,7 @@
 #define MALIBU_UFS_VDD12_UV	1200000
 #define MALIBU_UFS_VCC_UV	2500000
 #define MALIBU_UFS_VCCQ_UV	1200000
+#define MALIBU_UFS_RAIL_DISCHARGE_US	8000
 
 static int malibu_check_voltage(struct regulator *rail, int expected)
 {
@@ -109,6 +111,8 @@ int ufs_malibu_device_off(struct ufs_malibu_device *device)
 	}
 	if (stage >= MALIBU_DEVICE_POWER) {
 		err = gpiod_direction_output(device->power, 0);
+		if (!err)
+			device->power_off_time = ktime_get_boottime();
 		ret = ret ?: err;
 	}
 	err = pinctrl_select_state(device->pinctrl, device->refclk_off);
@@ -129,6 +133,14 @@ int ufs_malibu_device_on(struct ufs_malibu_device *device, bool hs_lss)
 		return 0;
 	if (device->stage != MALIBU_DEVICE_OFF || !device->gpios_prepared || !device->prepared)
 		return -EIO;
+
+	/* Let the rails discharge, or the device may not see a power cycle. */
+	if (device->power_off_time) {
+		s64 off_us = ktime_us_delta(ktime_get_boottime(), device->power_off_time);
+
+		if (off_us < MALIBU_UFS_RAIL_DISCHARGE_US)
+			fsleep(MALIBU_UFS_RAIL_DISCHARGE_US - off_us);
+	}
 
 	device->stage = MALIBU_DEVICE_PINS;
 	ret = pinctrl_select_state(device->pinctrl, device->refclk_on);
