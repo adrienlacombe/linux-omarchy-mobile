@@ -2,6 +2,7 @@
 
 #include <dt-bindings/clock/google,malibu-cpm-io.h>
 #include <linux/clk.h>
+#include <linux/clk-provider.h>
 #include <linux/dma-map-ops.h>
 #include <linux/dma-mapping.h>
 #include <linux/gpio/consumer.h>
@@ -34,6 +35,7 @@
 #define MALIBU_UFS_MCQ_SPI_BASE		0x168
 #define MALIBU_UFS_MCQ_IRQS		16
 #define MALIBU_GIC_SPI			0
+#define MALIBU_UFS_HC_PSM_ADDR		0x3c00c210
 #define MALIBU_UFS_PHY_PSM_ADDR		0x3c00d108
 
 static bool read_only = IS_ENABLED(CONFIG_SCSI_UFS_MALIBU_READ_ONLY);
@@ -283,10 +285,39 @@ static void ufs_malibu_pd_power_off(struct device *pd_dev)
 		pm_runtime_force_suspend(pd_dev);
 }
 
-static void ufs_malibu_power_down(struct ufs_malibu *ufs)
+static u32 ufs_malibu_psm_state(void __iomem *psm)
+{
+	return readl(psm) & MALIBU_UFS_PSM_STATE;
+}
+
+/*
+ * The CPM firmware panics if Deep H8 is gated while the host controller or the
+ * PHY is not in Hibern8, or after the prep domain is off. So the clock stays on
+ * across suspend, shutdown and a failed probe, and only a clean remove gates it.
+ * Nothing else uses this clock: if it is already on, an earlier probe left it on.
+ */
+static int ufs_malibu_deep_h8_enable(struct ufs_malibu *ufs)
+{
+	if (__clk_is_enabled(ufs->deep_h8))
+		return 0;
+
+	return clk_prepare_enable(ufs->deep_h8);
+}
+
+static void ufs_malibu_deep_h8_release(struct ufs_malibu *ufs)
+{
+	if (ufs->core_pd_active &&
+	    ufs_malibu_psm_state(ufs->psm_hci) == MALIBU_UFS_PSM_OFF &&
+	    ufs_malibu_psm_state(ufs->phy.psm) == MALIBU_UFS_PSM_OFF)
+		clk_disable_unprepare(ufs->deep_h8);
+}
+
+static void ufs_malibu_power_down(struct ufs_malibu *ufs, bool release_deep_h8)
 {
 	ufs_malibu_device_off(&ufs->device);
 	ufs_malibu_phy_restore_refclk(&ufs->phy);
+	if (release_deep_h8)
+		ufs_malibu_deep_h8_release(ufs);
 	if (ufs->core_pd_active) {
 		ufs_malibu_pd_power_off(ufs->core_pd);
 		ufs->core_pd_active = false;
@@ -294,8 +325,6 @@ static void ufs_malibu_power_down(struct ufs_malibu *ufs)
 	ufs_malibu_pd_power_off(ufs->prep_pd);
 	if (!ufs->clks_suspended) {
 		clk_disable_unprepare(ufs->core_clk);
-		/* Keep Deep H8 prepared until the host controller has stopped. */
-		clk_disable_unprepare(ufs->deep_h8);
 		ufs->clks_suspended = true;
 	}
 	if (ufs->device.refclk_enabled) {
@@ -315,7 +344,6 @@ static int ufs_malibu_prep_pd_notify(struct notifier_block *nb,
 		if (!ufs->suspended || ufs->clks_suspended)
 			return NOTIFY_OK;
 		clk_disable_unprepare(ufs->core_clk);
-		clk_disable_unprepare(ufs->deep_h8);
 		if (ufs->device.refclk_enabled) {
 			clk_disable_unprepare(ufs->device.refclk);
 			ufs->device.refclk_enabled = false;
@@ -325,14 +353,13 @@ static int ufs_malibu_prep_pd_notify(struct notifier_block *nb,
 	case GENPD_NOTIFY_PRE_ON:
 		if (!ufs->clks_suspended)
 			return NOTIFY_OK;
-		ret = clk_prepare_enable(ufs->deep_h8);
+		ret = ufs_malibu_deep_h8_enable(ufs);
 		if (ret) {
 			ufs->prep_resume_err = ret;
 			return notifier_from_errno(ret);
 		}
 		ret = clk_prepare_enable(ufs->core_clk);
 		if (ret) {
-			clk_disable_unprepare(ufs->deep_h8);
 			ufs->prep_resume_err = ret;
 			return notifier_from_errno(ret);
 		}
@@ -406,6 +433,10 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	if (IS_ERR(ufs->phy.psm))
 		return dev_err_probe(dev, PTR_ERR(ufs->phy.psm),
 				     "failed to map the UFS PHY PSM status\n");
+	ufs->psm_hci = ufs_malibu_map(pdev, "psm-hci", MALIBU_UFS_HC_PSM_ADDR, sizeof(u32));
+	if (IS_ERR(ufs->psm_hci))
+		return dev_err_probe(dev, PTR_ERR(ufs->psm_hci),
+				     "failed to map the UFS HCI PSM status\n");
 	ufs->phy.reset = devm_reset_control_get_exclusive(dev, "phy");
 	if (IS_ERR(ufs->phy.reset))
 		return dev_err_probe(dev, PTR_ERR(ufs->phy.reset),
@@ -458,12 +489,12 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	if (ret)
 		goto put_cpm;
 
-	ret = clk_prepare_enable(ufs->deep_h8);
+	ret = ufs_malibu_deep_h8_enable(ufs);
 	if (ret)
 		goto put_cpm;
 	ret = clk_prepare_enable(ufs->core_clk);
 	if (ret)
-		goto disable_deep_h8;
+		goto put_cpm;
 	ret = malibu_cpm_ufs_decouple_enable(cpm);
 	if (ret)
 		goto disable_core_clk;
@@ -479,8 +510,7 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	ufs->core_pd_active = true;
 	ret = ufs_malibu_phy_wait_power(&ufs->phy);
 	if (ret)
-		/* Leave clocks/PDs untouched if PHY power wait failed to avoid wedging CPM. */
-		goto put_cpm;
+		goto put_core;
 	ret = ufs_malibu_check_idle(hci);
 	if (ret)
 		goto put_core;
@@ -520,16 +550,14 @@ put_core:
 		pm_runtime_put_sync_suspend(ufs->core_pd);
 		ufs->core_pd_active = false;
 	}
+put_prep:
+	pm_runtime_put_sync_suspend(ufs->prep_pd);
 	if (ufs->device.refclk_enabled) {
 		clk_disable_unprepare(ufs->device.refclk);
 		ufs->device.refclk_enabled = false;
 	}
-put_prep:
-	pm_runtime_put_sync_suspend(ufs->prep_pd);
 disable_core_clk:
 	clk_disable_unprepare(ufs->core_clk);
-disable_deep_h8:
-	clk_disable_unprepare(ufs->deep_h8);
 put_cpm:
 	put_device(cpm);
 	return ret;
@@ -546,7 +574,7 @@ static void ufs_malibu_remove(struct platform_device *pdev)
 	ufs = ufshcd_get_variant(hba);
 	ufshcd_remove(hba);
 	dev_pm_genpd_remove_notifier(ufs->prep_pd);
-	ufs_malibu_power_down(ufs);
+	ufs_malibu_power_down(ufs, true);
 	put_device(ufs->cpm);
 	platform_set_drvdata(pdev, NULL);
 }
@@ -573,7 +601,7 @@ static void ufs_malibu_shutdown(struct platform_device *pdev)
 		hba->is_powered = false;
 	}
 	dev_pm_genpd_remove_notifier(ufs->prep_pd);
-	ufs_malibu_power_down(ufs);
+	ufs_malibu_power_down(ufs, false);
 }
 
 static int ufs_malibu_suspend(struct device *dev)
@@ -606,7 +634,7 @@ static int ufs_malibu_suspend(struct device *dev)
 	ufs_malibu_phy_restore_refclk(&ufs->phy);
 
 	/*
-	 * Keep core_clk, deep_h8, and device.refclk until noirq
+	 * Keep core_clk and device.refclk until noirq
 	 * GENPD_NOTIFY_OFF collapses HsioSUfsPrep.v; CPM LPCM rejects
 	 * gating gpio-ref while HsioSUfsPrep.v is still powered (-110).
 	 */
@@ -626,14 +654,9 @@ static int ufs_malibu_resume(struct device *dev)
 		return ufshcd_system_resume(dev);
 
 	if (ufs->clks_suspended) {
-		ret = clk_prepare_enable(ufs->deep_h8);
+		ret = clk_prepare_enable(ufs->core_clk);
 		if (ret)
 			return ret;
-		ret = clk_prepare_enable(ufs->core_clk);
-		if (ret) {
-			clk_disable_unprepare(ufs->deep_h8);
-			return ret;
-		}
 		ufs->clks_suspended = false;
 	}
 

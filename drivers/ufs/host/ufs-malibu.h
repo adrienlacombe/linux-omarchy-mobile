@@ -55,6 +55,7 @@ struct ufs_malibu {
 	struct device *cpm;
 	struct clk *deep_h8;
 	struct clk *core_clk;
+	void __iomem *psm_hci;
 	struct device *prep_pd;
 	struct device *core_pd;
 	struct notifier_block prep_nb;
