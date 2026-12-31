@@ -5,10 +5,10 @@
 #include <linux/dma-map-ops.h>
 #include <linux/dma-mapping.h>
 #include <linux/gpio/consumer.h>
-#include <linux/iopoll.h>
 #include <linux/iommu.h>
 #include <linux/iommu-dma.h>
 #include <linux/irq.h>
+#include <linux/malibu-cpm.h>
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/of_address.h>
@@ -32,6 +32,17 @@
 #define MALIBU_UFS_MCQ_SPI_BASE		0x168
 #define MALIBU_UFS_MCQ_IRQS		16
 #define MALIBU_GIC_SPI			0
+#define MALIBU_UFS_PHY_PSM_ADDR		0x3c00d108
+
+static bool read_only = IS_ENABLED(CONFIG_SCSI_UFS_MALIBU_READ_ONLY);
+module_param(read_only, bool, 0444);
+MODULE_PARM_DESC(read_only, "Enforce read-only disks (ro=1) and reject mutating UFS/SCSI writes");
+
+static bool ufs_malibu_is_supported_board(void)
+{
+	return of_machine_is_compatible("google,malibu-grizzly") ||
+	       of_machine_is_compatible("google,malibu-kodiak");
+}
 
 static int ufs_malibu_check_dma(struct device *dev)
 {
@@ -216,9 +227,8 @@ static int ufs_malibu_get_supplies(struct ufs_malibu_device *device)
 	return PTR_ERR_OR_ZERO(device->refclk_off);
 }
 
-static int ufs_malibu_get_gpios(struct ufs_malibu *ufs)
+static int ufs_malibu_get_gpios(struct ufs_malibu_device *device)
 {
-	struct ufs_malibu_device *device = &ufs->device;
 	struct device *dev = device->dev;
 
 	device->reset = devm_gpiod_get(dev, "reset", GPIOD_ASIS);
@@ -227,9 +237,6 @@ static int ufs_malibu_get_gpios(struct ufs_malibu *ufs)
 	device->power = devm_gpiod_get(dev, "power", GPIOD_ASIS);
 	if (IS_ERR(device->power))
 		return PTR_ERR(device->power);
-	if (!ufs->phy.hs_lss)
-		return 0;
-
 	device->lss = devm_gpiod_get(dev, "lss", GPIOD_ASIS);
 	return PTR_ERR_OR_ZERO(device->lss);
 }
@@ -238,7 +245,7 @@ static int ufs_malibu_check_idle(void __iomem *hci)
 {
 	u32 cap = readl(hci + REG_CONTROLLER_CAPABILITIES);
 
-	if (!(cap & MASK_64_ADDRESSING_SUPPORT) || cap & MASK_LSDB_SUPPORT)
+	if (!(cap & MASK_64_ADDRESSING_SUPPORT) || (cap & MASK_LSDB_SUPPORT))
 		return -EOPNOTSUPP;
 	if ((cap & MASK_MCQ_SUPPORT) && (readl(hci + REG_UFS_MEM_CFG) & MCQ_MODE_SELECT))
 		return -EBUSY;
@@ -260,7 +267,18 @@ static void __iomem *ufs_malibu_map(struct platform_device *pdev, const char *na
 	return devm_ioremap_resource(&pdev->dev, res);
 }
 
-static int ufs_malibu_run_probe(struct platform_device *pdev)
+static void ufs_malibu_power_down(struct ufs_malibu *ufs)
+{
+	ufs_malibu_device_off(&ufs->device);
+	ufs_malibu_phy_restore_refclk(&ufs->phy);
+	pm_runtime_put_sync_suspend(ufs->core_pd);
+	pm_runtime_put_sync_suspend(ufs->prep_pd);
+	clk_disable_unprepare(ufs->core_clk);
+	/* Keep Deep H8 prepared until the host controller has stopped. */
+	clk_disable_unprepare(ufs->deep_h8);
+}
+
+static int ufs_malibu_probe(struct platform_device *pdev)
 {
 	static const char * const domain_names[] = { "prep", "core" };
 	const struct dev_pm_domain_attach_data attach = {
@@ -268,16 +286,17 @@ static int ufs_malibu_run_probe(struct platform_device *pdev)
 		.num_pd_names = ARRAY_SIZE(domain_names),
 		.pd_flags = PD_FLAG_NO_DEV_LINK,
 	};
-	struct clk_bulk_data clocks[] = { { .id = "deep-h8" }, { .id = "core" } };
 	struct device *dev = &pdev->dev;
 	struct dev_pm_domain_list *domains;
-	struct device *cpm, *prep, *core;
+	struct device *cpm;
 	struct ufs_hba *hba;
 	struct ufs_malibu *ufs;
 	struct clk *mphy;
 	void __iomem *hci;
-	u32 status;
-	int irq, ret, cleanup, i;
+	int irq, ret;
+
+	if (!ufs_malibu_is_supported_board())
+		return -ENODEV;
 
 	irq = ufs_malibu_get_hci_irq(pdev);
 	if (irq < 0)
@@ -292,7 +311,7 @@ static int ufs_malibu_run_probe(struct platform_device *pdev)
 	ufs->device.dev = dev;
 	ret = ufs_malibu_phy_read_config(dev, &ufs->phy);
 	if (ret)
-		return dev_err_probe(dev, ret, "failed to read the M-PHY configuration\n");
+		return ret;
 	ret = ufs_malibu_get_supplies(&ufs->device);
 	if (ret)
 		return ret;
@@ -308,7 +327,7 @@ static int ufs_malibu_run_probe(struct platform_device *pdev)
 	if (IS_ERR(ufs->phy.subsystem))
 		return dev_err_probe(dev, PTR_ERR(ufs->phy.subsystem),
 				     "failed to map the UFS PHY subsystem window\n");
-	ufs->phy.psm = ufs_malibu_map(pdev, "psm-phy", 0x3c00d108, 4);
+	ufs->phy.psm = ufs_malibu_map(pdev, "psm-phy", MALIBU_UFS_PHY_PSM_ADDR, sizeof(u32));
 	if (IS_ERR(ufs->phy.psm))
 		return dev_err_probe(dev, PTR_ERR(ufs->phy.psm),
 				     "failed to map the UFS PHY PSM status\n");
@@ -322,41 +341,62 @@ static int ufs_malibu_run_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(mphy),
 				     "failed to get the M-PHY reference clock\n");
 	if (clk_get_rate(mphy) != 38400000)
-		return dev_err_probe(dev, -EINVAL, "M-PHY reference is %lu Hz, expected 38400000\n",
-				     clk_get_rate(mphy));
+		return -EINVAL;
 
-	for (i = 0; i < ARRAY_SIZE(clocks); i++) {
-		clocks[i].clk = devm_clk_get(dev, clocks[i].id);
-		if (IS_ERR(clocks[i].clk))
-			return PTR_ERR(clocks[i].clk);
-	}
+	ufs->deep_h8 = devm_clk_get(dev, "deep-h8");
+	if (IS_ERR(ufs->deep_h8))
+		return PTR_ERR(ufs->deep_h8);
+	ufs->core_clk = devm_clk_get(dev, "core");
+	if (IS_ERR(ufs->core_clk))
+		return PTR_ERR(ufs->core_clk);
+
 	ret = devm_pm_domain_attach_list(dev, &attach, &domains);
 	if (ret != ARRAY_SIZE(domain_names))
 		return ret < 0 ? ret : -ENODEV;
-	prep = domains->pd_devs[0];
-	core = domains->pd_devs[1];
+	ufs->prep_pd = domains->pd_devs[0];
+	ufs->core_pd = domains->pd_devs[1];
 
 	cpm = ufs_malibu_get_cpm(dev);
 	if (IS_ERR(cpm))
-		return dev_err_probe(dev, PTR_ERR(cpm),
-				     "failed to find the CPM provider\n");
+		return dev_err_probe(dev, PTR_ERR(cpm), "failed to find the CPM provider\n");
+
 	ret = ufshcd_alloc_host(dev, &hba);
 	if (ret)
 		goto put_cpm;
+	ufs->hba = hba;
 	hba->vops = &ufs_malibu_vops;
 	hba->lanes_per_direction = 2;
+	hba->quirks |= UFSHCD_QUIRK_READ_ONLY_REF_CLK;
+	if (read_only) {
+		hba->quirks |= UFSHCD_QUIRK_READ_ONLY;
+		dev_info(dev, "enforcing read-only UFS host guard (ro=1)\n");
+	}
+	ufshcd_parse_dev_ref_clk_freq(hba, mphy);
 	ufshcd_set_variant(hba, ufs);
 
-	ret = clk_bulk_prepare_enable(ARRAY_SIZE(clocks), clocks);
+	ret = ufs_malibu_get_gpios(&ufs->device);
 	if (ret)
 		goto put_cpm;
-	ret = pm_runtime_resume_and_get(prep);
+	ret = ufs_malibu_device_init_gpios(&ufs->device);
+	if (ret)
+		goto put_cpm;
+
+	ret = clk_prepare_enable(ufs->deep_h8);
+	if (ret)
+		goto put_cpm;
+	ret = clk_prepare_enable(ufs->core_clk);
+	if (ret)
+		goto disable_deep_h8;
+	ret = malibu_cpm_ufs_decouple_enable(cpm);
+	if (ret)
+		goto disable_core_clk;
+	ret = pm_runtime_resume_and_get(ufs->prep_pd);
 	if (ret < 0)
-		goto disable_clocks;
+		goto disable_core_clk;
 	ret = ufs_malibu_phy_prepare(&ufs->phy);
 	if (ret)
 		goto put_prep;
-	ret = pm_runtime_resume_and_get(core);
+	ret = pm_runtime_resume_and_get(ufs->core_pd);
 	if (ret < 0)
 		goto put_prep;
 	ret = ufs_malibu_phy_wait_power(&ufs->phy);
@@ -368,81 +408,53 @@ static int ufs_malibu_run_probe(struct platform_device *pdev)
 	ret = ufs_malibu_phy_post_power_on(&ufs->phy, 0);
 	if (ret)
 		goto put_core;
-	ret = ufs_malibu_get_gpios(ufs);
-	if (ret)
-		goto put_core;
-	ret = ufs_malibu_device_prepare(&ufs->device, cpm);
+	ret = ufs_malibu_device_prepare(&ufs->device);
 	if (ret)
 		goto put_core;
 	ret = ufs_malibu_device_on(&ufs->device, ufs->phy.hs_lss);
 	if (ret)
 		goto put_core;
 
-	ret = ufshcd_probe_link(hba, hci, irq);
-	cleanup = readl_poll_timeout(hci + REG_CONTROLLER_ENABLE, status,
-				     !(status & CONTROLLER_ENABLE), 10, 1000);
-	ret = ret ?: cleanup;
-	cleanup = ufs_malibu_device_off(&ufs->device);
-	ret = ret ?: cleanup;
+	ret = ufshcd_init(hba, hci, irq);
+	if (ret)
+		goto device_off;
+
+	put_device(cpm);
+	return 0;
+
+device_off:
+	ufs_malibu_device_off(&ufs->device);
 put_core:
 	ufs_malibu_phy_restore_refclk(&ufs->phy);
-	cleanup = pm_runtime_put_sync_suspend(core);
-	if (cleanup < 0)
-		ret = ret ?: cleanup;
+	pm_runtime_put_sync_suspend(ufs->core_pd);
 put_prep:
-	cleanup = pm_runtime_put_sync_suspend(prep);
-	if (cleanup < 0)
-		ret = ret ?: cleanup;
-disable_clocks:
-	clk_bulk_disable_unprepare(ARRAY_SIZE(clocks), clocks);
+	pm_runtime_put_sync_suspend(ufs->prep_pd);
+disable_core_clk:
+	clk_disable_unprepare(ufs->core_clk);
+disable_deep_h8:
+	clk_disable_unprepare(ufs->deep_h8);
 put_cpm:
 	put_device(cpm);
 	return ret;
 }
 
-static int ufs_malibu_probe(struct platform_device *pdev)
-{
-	struct device *dev = &pdev->dev;
-	void *group;
-	int ret;
-
-	if (!of_machine_is_compatible("google,malibu-grizzly"))
-		return dev_err_probe(dev, -ENODEV,
-				     "the UFS diagnostic is Grizzly-only, skipping\n");
-
-	group = devres_open_group(dev, NULL, GFP_KERNEL);
-	if (!group)
-		return -ENOMEM;
-
-	ret = ufs_malibu_run_probe(pdev);
-	dev_set_drvdata(dev, NULL);
-	devres_release_group(dev, group);
-	if (ret)
-		return dev_err_probe(dev, ret, "UFS link diagnostic failed\n");
-
-	dev_info(dev, "UFS link and HCI interrupt verified; controller released\n");
-	return 0;
-}
-
-/* Hand the block back to the bootloader: stop HCE, drop the IRQ, power off. */
-static void ufs_malibu_shutdown(struct platform_device *pdev)
+static void ufs_malibu_remove(struct platform_device *pdev)
 {
 	struct ufs_hba *hba = platform_get_drvdata(pdev);
 	struct ufs_malibu *ufs;
 
-	/* Only a host that reached the link test kept the drvdata. */
 	if (!hba)
 		return;
-	ufs = ufshcd_get_variant(hba);
 
-	/* The probe can already have stopped the controller; the write repeats. */
-	writel(0, hba->mmio_base + REG_CONTROLLER_ENABLE);
-	readl(hba->mmio_base + REG_CONTROLLER_ENABLE);
-	if (hba->is_irq_enabled) {
-		devm_free_irq(hba->dev, hba->irq, hba);
-		hba->is_irq_enabled = false;
-	}
-	ufs_malibu_device_off(&ufs->device);
+	ufs = ufshcd_get_variant(hba);
+	ufshcd_remove(hba);
+	ufs_malibu_power_down(ufs);
+	platform_set_drvdata(pdev, NULL);
+}
+
+static void ufs_malibu_shutdown(struct platform_device *pdev)
+{
+	ufs_malibu_remove(pdev);
 }
 
 static const struct of_device_id ufs_malibu_of_match[] = {
@@ -453,6 +465,7 @@ MODULE_DEVICE_TABLE(of, ufs_malibu_of_match);
 
 static struct platform_driver ufs_malibu_driver = {
 	.probe = ufs_malibu_probe,
+	.remove = ufs_malibu_remove,
 	.shutdown = ufs_malibu_shutdown,
 	.driver = {
 		.name = "ufs-malibu",
@@ -460,3 +473,6 @@ static struct platform_driver ufs_malibu_driver = {
 	},
 };
 module_platform_driver(ufs_malibu_driver);
+
+MODULE_DESCRIPTION("Google Tensor G6 Malibu UFS platform host driver");
+MODULE_LICENSE("GPL");

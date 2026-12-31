@@ -5,10 +5,12 @@
 #include "ufs-malibu-phy.h"
 
 struct clk;
+struct device;
 struct gpio_desc;
 struct pinctrl;
 struct pinctrl_state;
 struct regulator;
+struct ufs_hba;
 struct ufs_hba_variant_ops;
 
 #define MALIBU_UFS_DMA_BITS 36
@@ -39,15 +41,22 @@ struct ufs_malibu_device {
 	struct pinctrl_state *refclk_off;
 	enum malibu_device_stage stage;
 	bool lss_active;
+	bool gpios_prepared;
 	bool prepared;
 };
 
 struct ufs_malibu {
 	struct ufs_malibu_phy phy;
 	struct ufs_malibu_device device;
+	struct ufs_hba *hba;
+	struct clk *deep_h8;
+	struct clk *core_clk;
+	struct device *prep_pd;
+	struct device *core_pd;
 };
 
-int ufs_malibu_device_prepare(struct ufs_malibu_device *device, struct device *cpm);
+int ufs_malibu_device_init_gpios(struct ufs_malibu_device *device);
+int ufs_malibu_device_prepare(struct ufs_malibu_device *device);
 int ufs_malibu_device_on(struct ufs_malibu_device *device, bool hs_lss);
 int ufs_malibu_device_off(struct ufs_malibu_device *device);
 
