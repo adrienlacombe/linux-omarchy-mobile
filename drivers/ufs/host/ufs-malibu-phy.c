@@ -28,6 +28,9 @@
 #define MALIBU_UFS_REFCLK_WAIT_US	0xff
 #define MALIBU_UFS_SS_PHY_STATUS	0x014
 #define MALIBU_UFS_SS_PHY_BUSY		GENMASK(3, 0)
+#define MALIBU_UFS_PHY_POWER_TIMEOUT_US	250000
+#define MALIBU_UFS_PHY_POWER_POLL_US	20
+#define MALIBU_UFS_TOP_POWER_TIMEOUT_US	10000
 
 #define MALIBU_MPHY_ADDR_LO		0x810e
 #define MALIBU_MPHY_ADDR_HI		0x810f
@@ -166,31 +169,43 @@ int ufs_malibu_phy_prepare(struct ufs_malibu_phy *phy)
 	malibu_top_update(phy, MALIBU_UFS_TOP_REXT, MALIBU_UFS_REXT_TRIM | MALIBU_UFS_REXT_OVERRIDE,
 			  MALIBU_UFS_REXT_OVERRIDE | phy->rext);
 	writel(phy->hs_lss, phy->top + MALIBU_UFS_TOP_LSS_MODE);
+	/* Flush the writes before the core domain powers on. */
+	readl(phy->top + MALIBU_UFS_TOP_LSS_MODE);
 	return 0;
 }
 
-int ufs_malibu_phy_wait_power(struct ufs_malibu_phy *phy)
+int ufs_malibu_phy_wait_power(struct device *dev, struct ufs_malibu_phy *phy)
 {
-	u32 status;
+	u32 psm, top;
 	int ret;
 
-	ret = readl_poll_timeout(phy->psm, status,
-				 (status & MALIBU_UFS_PSM_STATE) == MALIBU_UFS_PSM_ON,
-				 20, 250000);
-	if (ret)
+	ret = readl_poll_timeout(phy->psm, psm,
+				 (psm & MALIBU_UFS_PSM_STATE) == MALIBU_UFS_PSM_ON,
+				 MALIBU_UFS_PHY_POWER_POLL_US,
+				 MALIBU_UFS_PHY_POWER_TIMEOUT_US);
+	if (ret) {
+		dev_err(dev, "PHY did not power on: state 0x%08x, top status 0x%08x\n",
+			psm, readl(phy->top + MALIBU_UFS_TOP_STATUS));
 		return ret;
+	}
 
-	return readl_poll_timeout(phy->top + MALIBU_UFS_TOP_STATUS, status,
-				  status & MALIBU_UFS_TOP_POWER_READY, 20, 2000);
+	ret = readl_poll_timeout(phy->top + MALIBU_UFS_TOP_STATUS, top,
+				 top & MALIBU_UFS_TOP_POWER_READY, 20,
+				 MALIBU_UFS_TOP_POWER_TIMEOUT_US);
+	if (ret)
+		dev_err(dev, "PHY top is not ready: state 0x%08x, top status 0x%08x\n",
+			readl(phy->psm), top);
+	return ret;
 }
 
 /* The caller holds the core power domain; zero selects the pre-discovery delay. */
-int ufs_malibu_phy_post_power_on(struct ufs_malibu_phy *phy, u32 refclk_wait_us)
+int ufs_malibu_phy_post_power_on(struct device *dev, struct ufs_malibu_phy *phy,
+				 u32 refclk_wait_us)
 {
 	u32 status;
 	int ret;
 
-	ret = ufs_malibu_phy_wait_power(phy);
+	ret = ufs_malibu_phy_wait_power(dev, phy);
 	if (ret)
 		return ret;
 

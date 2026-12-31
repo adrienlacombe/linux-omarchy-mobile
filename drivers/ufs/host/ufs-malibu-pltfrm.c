@@ -8,6 +8,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/iommu.h>
 #include <linux/iommu-dma.h>
+#include <linux/iopoll.h>
 #include <linux/irq.h>
 #include <linux/malibu-cpm.h>
 #include <linux/mm.h>
@@ -37,6 +38,10 @@
 #define MALIBU_GIC_SPI			0
 #define MALIBU_UFS_HC_PSM_ADDR		0x3c00c210
 #define MALIBU_UFS_PHY_PSM_ADDR		0x3c00d108
+#define MALIBU_UFS_PSM_PREP_ON		0x12
+#define MALIBU_UFS_PSM_PREP_OFF		0x13
+#define MALIBU_UFS_PREP_POLL_US		50
+#define MALIBU_UFS_PREP_TIMEOUT_US	25000
 
 static bool read_only = IS_ENABLED(CONFIG_SCSI_UFS_MALIBU_READ_ONLY);
 module_param(read_only, bool, 0444);
@@ -380,6 +385,51 @@ static int ufs_malibu_prep_pd_notify(struct notifier_block *nb,
 	}
 }
 
+static int ufs_malibu_wait_prep_state(struct ufs_malibu *ufs, u32 want)
+{
+	u32 psm;
+	int ret;
+
+	ret = read_poll_timeout(ufs_malibu_psm_state, psm, psm == want,
+				MALIBU_UFS_PREP_POLL_US, MALIBU_UFS_PREP_TIMEOUT_US,
+				false, ufs->psm_hci);
+	if (ret)
+		dev_err(ufs->device.dev, "prep domain: HCI state 0x%02x, expected 0x%02x (PHY 0x%02x)\n",
+			psm, want, ufs_malibu_psm_state(ufs->phy.psm));
+	return ret;
+}
+
+/*
+ * The CPM acknowledges a power request before the domain has settled. The
+ * bootloader can also leave the HCI state at ON with the PHY off. The PHY then
+ * never powers on, unless the prep domain goes through a complete off and on.
+ */
+static int ufs_malibu_prep_pd_on(struct ufs_malibu *ufs)
+{
+	int ret;
+
+	ret = pm_runtime_resume_and_get(ufs->prep_pd);
+	if (ret < 0)
+		return ret;
+	if (ufs_malibu_psm_state(ufs->phy.psm) != MALIBU_UFS_PSM_OFF)
+		return 0;
+
+	if (ufs_malibu_psm_state(ufs->psm_hci) == MALIBU_UFS_PSM_ON) {
+		pm_runtime_put_sync_suspend(ufs->prep_pd);
+		ret = ufs_malibu_wait_prep_state(ufs, MALIBU_UFS_PSM_PREP_OFF);
+		if (ret)
+			return ret;
+		ret = pm_runtime_resume_and_get(ufs->prep_pd);
+		if (ret < 0)
+			return ret;
+	}
+
+	ret = ufs_malibu_wait_prep_state(ufs, MALIBU_UFS_PSM_PREP_ON);
+	if (ret)
+		pm_runtime_put_sync_suspend(ufs->prep_pd);
+	return ret;
+}
+
 static int ufs_malibu_probe(struct platform_device *pdev)
 {
 	static const char * const domain_names[] = { "prep", "core" };
@@ -498,7 +548,7 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	ret = malibu_cpm_ufs_decouple_enable(cpm);
 	if (ret)
 		goto disable_core_clk;
-	ret = pm_runtime_resume_and_get(ufs->prep_pd);
+	ret = ufs_malibu_prep_pd_on(ufs);
 	if (ret < 0)
 		goto disable_core_clk;
 	ret = ufs_malibu_phy_prepare(&ufs->phy);
@@ -508,13 +558,13 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	if (ret < 0)
 		goto put_prep;
 	ufs->core_pd_active = true;
-	ret = ufs_malibu_phy_wait_power(&ufs->phy);
+	ret = ufs_malibu_phy_wait_power(dev, &ufs->phy);
 	if (ret)
 		goto put_core;
 	ret = ufs_malibu_check_idle(hci);
 	if (ret)
 		goto put_core;
-	ret = ufs_malibu_phy_post_power_on(&ufs->phy, 0);
+	ret = ufs_malibu_phy_post_power_on(dev, &ufs->phy, 0);
 	if (ret)
 		goto put_core;
 	ret = ufs_malibu_device_prepare(&ufs->device);
@@ -706,7 +756,7 @@ static int ufs_malibu_resume(struct device *dev)
 		return ret;
 	}
 
-	ret = ufs_malibu_phy_post_power_on(&ufs->phy, 0);
+	ret = ufs_malibu_phy_post_power_on(dev, &ufs->phy, 0);
 	if (ret) {
 		dev_err(dev, "resume: phy_post_power_on failed: %d\n", ret);
 		return ret;
