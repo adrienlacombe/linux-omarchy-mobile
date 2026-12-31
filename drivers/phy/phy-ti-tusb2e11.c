@@ -294,7 +294,7 @@ static void tusb2e11_remove(struct i2c_client *client)
 	struct tusb2e11 *tusb = i2c_get_clientdata(client);
 	int ret;
 
-	if (!tusb->role_switch)
+	if (!tusb)
 		return;
 
 	scoped_guard(mutex, &tusb2e11_role_lock) {
