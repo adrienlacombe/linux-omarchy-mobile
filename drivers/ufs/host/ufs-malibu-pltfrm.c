@@ -42,6 +42,7 @@
 #define MALIBU_UFS_PSM_PREP_OFF		0x13
 #define MALIBU_UFS_PREP_POLL_US		50
 #define MALIBU_UFS_PREP_TIMEOUT_US	25000
+#define MALIBU_UFS_POWERON_INTR_MASK	GENMASK(31, 29)
 
 static bool read_only = IS_ENABLED(CONFIG_SCSI_UFS_MALIBU_READ_ONLY);
 module_param(read_only, bool, 0444);
@@ -385,6 +386,26 @@ static int ufs_malibu_prep_pd_notify(struct notifier_block *nb,
 	}
 }
 
+/* Powering the core domain on latches these bits, which ufshcd doesn't handle. */
+static void ufs_malibu_clear_poweron_intr(struct ufs_malibu *ufs)
+{
+	u32 status = readl(ufs->hci + REG_INTERRUPT_STATUS) & MALIBU_UFS_POWERON_INTR_MASK;
+
+	if (status)
+		writel(status, ufs->hci + REG_INTERRUPT_STATUS);
+}
+
+static int ufs_malibu_core_pd_notify(struct notifier_block *nb,
+				     unsigned long action, void *data)
+{
+	struct ufs_malibu *ufs = container_of(nb, struct ufs_malibu, core_nb);
+
+	if (action == GENPD_NOTIFY_ON && ufs->suspended && !ufs->clks_suspended &&
+	    !ufs_malibu_phy_wait_power(ufs->device.dev, &ufs->phy))
+		ufs_malibu_clear_poweron_intr(ufs);
+	return NOTIFY_OK;
+}
+
 static int ufs_malibu_wait_prep_state(struct ufs_malibu *ufs, u32 want)
 {
 	u32 psm;
@@ -471,6 +492,7 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	hci = ufs_malibu_map(pdev, "hci", 0x3c2d0000, 0x3000);
 	if (IS_ERR(hci))
 		return dev_err_probe(dev, PTR_ERR(hci), "failed to map the UFS HCI window\n");
+	ufs->hci = hci;
 	ufs->phy.top = ufs_malibu_map(pdev, "top", 0x3c2e0000, 0x718);
 	if (IS_ERR(ufs->phy.top))
 		return dev_err_probe(dev, PTR_ERR(ufs->phy.top),
@@ -567,6 +589,7 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	ret = ufs_malibu_phy_post_power_on(dev, &ufs->phy, 0);
 	if (ret)
 		goto put_core;
+	ufs_malibu_clear_poweron_intr(ufs);
 	ret = ufs_malibu_device_prepare(&ufs->device);
 	if (ret)
 		goto put_core;
@@ -578,6 +601,10 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	ret = dev_pm_genpd_add_notifier(ufs->prep_pd, &ufs->prep_nb);
 	if (ret)
 		goto device_off;
+	ufs->core_nb.notifier_call = ufs_malibu_core_pd_notify;
+	ret = dev_pm_genpd_add_notifier(ufs->core_pd, &ufs->core_nb);
+	if (ret)
+		goto remove_prep_notifier;
 
 	ret = ufshcd_init(hba, hci, irq);
 	if (ret)
@@ -591,6 +618,8 @@ static int ufs_malibu_probe(struct platform_device *pdev)
 	return 0;
 
 remove_notifier:
+	dev_pm_genpd_remove_notifier(ufs->core_pd);
+remove_prep_notifier:
 	dev_pm_genpd_remove_notifier(ufs->prep_pd);
 device_off:
 	ufs_malibu_device_off(&ufs->device);
@@ -623,6 +652,7 @@ static void ufs_malibu_remove(struct platform_device *pdev)
 
 	ufs = ufshcd_get_variant(hba);
 	ufshcd_remove(hba);
+	dev_pm_genpd_remove_notifier(ufs->core_pd);
 	dev_pm_genpd_remove_notifier(ufs->prep_pd);
 	ufs_malibu_power_down(ufs, true);
 	put_device(ufs->cpm);
@@ -650,6 +680,7 @@ static void ufs_malibu_shutdown(struct platform_device *pdev)
 		ufshcd_disable_irq(hba);
 		hba->is_powered = false;
 	}
+	dev_pm_genpd_remove_notifier(ufs->core_pd);
 	dev_pm_genpd_remove_notifier(ufs->prep_pd);
 	ufs_malibu_power_down(ufs, false);
 }
@@ -761,6 +792,7 @@ static int ufs_malibu_resume(struct device *dev)
 		dev_err(dev, "resume: phy_post_power_on failed: %d\n", ret);
 		return ret;
 	}
+	ufs_malibu_clear_poweron_intr(ufs);
 
 	ret = ufs_malibu_device_init_gpios(&ufs->device);
 	if (ret) {
