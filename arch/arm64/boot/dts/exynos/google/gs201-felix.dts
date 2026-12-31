@@ -196,6 +196,19 @@
 			};
 		};
 	};
+
+	/*
+	 * Sub-PMIC, no rails. Its in-band interrupts reach the main PMIC's
+	 * line, and on this phone one is left pending at boot: enable it
+	 * with the main PMIC so its driver masks them.
+	 */
+	s2mpg13: pmic-2 {
+		compatible = "samsung,s2mpg13-pmic";
+		status = "disabled";
+
+		regulators {
+		};
+	};
 };
 
 &pinctrl_far_alive {
