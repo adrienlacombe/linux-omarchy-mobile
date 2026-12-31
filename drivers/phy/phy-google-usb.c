@@ -488,10 +488,7 @@ static int google_usb_phy_probe(struct platform_device *pdev)
 
 	if (gphy->malibu) {
 		ret = google_usb_register_role(gphy);
-		/* Roles support is optional; the stubs fail the registration. */
-		if (ret == -ENODEV || ret == -EOPNOTSUPP)
-			dev_warn(dev, "no USB role switch support, the repeater keeps its role\n");
-		else if (ret)
+		if (ret)
 			return dev_err_probe(dev, ret, "failed to register USB2 PHY role switch\n");
 		return 0;
 	}
