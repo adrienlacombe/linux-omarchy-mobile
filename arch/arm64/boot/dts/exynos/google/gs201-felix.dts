@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Google Pixel Fold (felix).
+ *
+ * Same GS201 silicon as the Pixel 7 Pro. This board file brings up USB,
+ * the cover framebuffer the bootloader is already scanning, UFS, the
+ * GPU, the volume keys, the hinge hall sensor, the cover touch rails,
+ * and the cover touch controller. The controller stays disabled until
+ * a bring-up overlay enables it. This file does not describe either
+ * panel or the inner touch controller. The inner splash is reserved
+ * and described as a second simple framebuffer. It does not drive
+ * the panel.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/input/input.h>
+#include "gs201.dtsi"
+
+/ {
+	model = "Google Pixel Fold";
+	compatible = "google,gs201-felix", "google,gs201";
+
+	/*
+	 * ABL matches (product id 0x09855000 | major rev). This phone is
+	 * GS201 MP1.0, package mode 0, SoC rev 2: the same B0 id as cheetah.
+	 * The image packer appends a second DTB with 0x09855000.
+	 */
+	soc_id = <0x09855001 0x0>;
+
+	chosen {
+		/*
+		 * ABL requires bootargs and appends its own, including
+		 * console=null. Nothing here writes a display register. The
+		 * cover framebuffer is the plane read from DPP2 (1080x2092 at
+		 * 0xfc000000). The inner framebuffer is the plane read from DPP0
+		 * (1840x2208 at 0xfac00000). The cover node stays first so it
+		 * remains the first framebuffer device.
+		 */
+		bootargs = "console=tty0 panic=10 clk_ignore_unused pd_ignore_unused rdinit=/init";
+		#address-cells = <2>;
+		#size-cells = <1>;
+		ranges;
+
+		framebuffer0: framebuffer@fc000000 {
+			compatible = "simple-framebuffer";
+			memory-region = <&cont_splash_mem>;
+			width = <1080>;
+			height = <2092>;
+			stride = <(1080 * 4)>;
+			format = "a8r8g8b8";
+		};
+
+		framebuffer1: framebuffer@fac00000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0xfac00000 (1840 * 2208 * 4)>;
+			memory-region = <&inner_splash_mem>;
+			width = <1840>;
+			height = <2208>;
+			stride = <(1840 * 4)>;
+			format = "a8r8g8b8";
+		};
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <1>;
+		ranges;
+
+		/*
+		 * Inner splash. DECON0 scans 1840x2208 from here. Reserved so the
+		 * kernel does not allocate it. The inner display node stays disabled.
+		 */
+		inner_splash_mem: splash@fac00000 {
+			reg = <0x0 0xfac00000 (1840 * 2208 * 4)>;
+			no-map;
+		};
+
+		cont_splash_mem: splash@fc000000 {
+			reg = <0x0 0xfc000000 (1080 * 2092 * 4)>;
+			no-map;
+		};
+	};
+
+	/*
+	 * UFS VCC. The bootloader leaves this rail on. There is no gs201
+	 * GPIO driver yet, so describe it as an always-on fixed regulator,
+	 * as on the Pixel 7 Pro.
+	 */
+	ufs_0_fixed_vcc_reg: regulator-ufs-vcc {
+		compatible = "regulator-fixed";
+		regulator-name = "ufs-vcc";
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	/*
+	 * Volume down is gpa10-1 with a pull-up. Volume up is gpa8-5 with
+	 * no pull. Power is gpa10-0, the S2MPG12 PWRONB line, with a
+	 * pull-up. The hinge hall is the factory hall_sensor on gpa2-3,
+	 * active-low with no pull. All four are active-low. The PMIC's
+	 * own long-press reset is unaffected.
+	 */
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&key_voldown>, <&key_volup>, <&key_power>, <&hall_lid>;
+
+		button-vol-down {
+			label = "KEY_VOLUMEDOWN";
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpios = <&gpa10 1 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+
+		button-vol-up {
+			label = "KEY_VOLUMEUP";
+			linux,code = <KEY_VOLUMEUP>;
+			gpios = <&gpa8 5 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+
+		button-power {
+			label = "KEY_POWER";
+			linux,code = <KEY_POWER>;
+			gpios = <&gpa10 0 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+
+		switch-lid {
+			label = "SW_LID";
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_LID>;
+			gpios = <&gpa2 3 GPIO_ACTIVE_LOW>;
+			linux,can-disable;
+			wakeup-source;
+		};
+	};
+};
+
+&usbdrd31_phy {
+	status = "okay";
+};
+
+&usb_dwc3 {
+	status = "okay";
+};
+
+&ufs_0 {
+	vcc-supply = <&ufs_0_fixed_vcc_reg>;
+	status = "okay";
+};
+
+&ufs_0_phy {
+	status = "okay";
+};
+
+&gpu {
+	/* No mali-supply: the G3D rails follow the PMU power domain and ACPM. */
+	status = "okay";
+};
+
+&pinctrl_gpio_alive {
+	hall_lid: hall-lid-pins {
+		samsung,pins = "gpa2-3";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+};
+
+&acpm_ipc {
+	/*
+	 * Main PMIC, cover touch rails only. LDO25M is L25M_OUTER_TS_DVDD,
+	 * fixed at 1.8 V, and LDO26M is L26M_OUTER_TS_AVDD, fixed at 3.3 V.
+	 * The cover touch controller is their only stock consumer. The
+	 * sub-PMIC is not described.
+	 */
+	s2mpg12: pmic-1 {
+		compatible = "samsung,s2mpg12-pmic";
+		interrupts = <GIC_SPI 72 IRQ_TYPE_LEVEL_HIGH>;
+		google,vgpio2ap-sysreg = <&sysreg_vgpio2ap>;
+		wakeup-source;
+		status = "disabled";
+
+		regulators {
+			ldo25m: ldo25m {
+				regulator-name = "vdd-outer-ts";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
+
+			ldo26m: ldo26m {
+				regulator-name = "avdd-outer-ts";
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+			};
+		};
+	};
+};
+
+&pinctrl_far_alive {
+	cover_ts_irq: cover-ts-irq-pins {
+		samsung,pins = "gpa6-7";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+};
+
+&pinctrl_peric0 {
+	cover_ts_spi_cs: cover-ts-spi-cs-pins {
+		samsung,pins = "gpp12-3";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+};
+
+&spi6_bus {
+	samsung,pin-drv = <GS101_PIN_DRV_5_MA>;
+};
+
+&pinctrl_peric1 {
+	cover_ts_reset: cover-ts-reset-pins {
+		samsung,pins = "gpp23-3";
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <GS101_PIN_PULL_NONE>;
+	};
+};
+
+/*
+ * Cover touch: ST SALIXP (chip id 0x36 0x40) on USI6 SPI. USI6, SPI6 and
+ * PERIC0 stay disabled in the SoC file. The touchscreen node stays
+ * disabled here. A bring-up overlay enables that path and the main
+ * PMIC, and the driver switches LDO25M and LDO26M. There is no
+ * regulator-always-on. The inner touch controller is not described.
+ */
+&usi6 {
+	samsung,mode = <USI_MODE_SPI>;
+};
+
+&spi_6 {
+	pinctrl-0 = <&spi6_bus &cover_ts_spi_cs>;
+	cs-gpios = <&gpp12 3 GPIO_ACTIVE_LOW>;
+	num-cs = <1>;
+
+	cover_touch: touchscreen@0 {
+		compatible = "st,salixp";
+		reg = <0>;
+		spi-max-frequency = <10000000>;
+		/* 2 µs from chip select asserted to the first clock. */
+		spi-cs-setup-delay-ns = <2000>;
+		interrupt-parent = <&gpa6>;
+		interrupts = <7 IRQ_TYPE_LEVEL_LOW>;
+		vdd-supply = <&ldo25m>;
+		avdd-supply = <&ldo26m>;
+		reset-gpios = <&gpp23 3 GPIO_ACTIVE_LOW>;
+		touchscreen-size-x = <1080>;
+		touchscreen-size-y = <2092>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cover_ts_irq &cover_ts_reset>;
+		status = "disabled";
+
+		controller-data {
+			samsung,spi-feedback-delay = <1>;
+		};
+	};
+};
