@@ -1120,6 +1120,9 @@ int ath12k_pci_hif_suspend(struct ath12k_base *ab)
 {
 	struct ath12k_pci *ar_pci = ath12k_pci_priv(ab);
 
+	/* The firmware keeps running for WoW and doesn't survive D3cold */
+	pci_d3cold_disable(ar_pci->pdev);
+
 	ath12k_mhi_suspend(ar_pci);
 
 	return 0;
@@ -1128,6 +1131,8 @@ int ath12k_pci_hif_suspend(struct ath12k_base *ab)
 int ath12k_pci_hif_resume(struct ath12k_base *ab)
 {
 	struct ath12k_pci *ar_pci = ath12k_pci_priv(ab);
+
+	pci_d3cold_enable(ar_pci->pdev);
 
 	ath12k_mhi_resume(ar_pci);
 
