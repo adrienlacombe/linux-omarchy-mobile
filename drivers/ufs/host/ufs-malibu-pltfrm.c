@@ -725,6 +725,31 @@ static int ufs_malibu_suspend(struct device *dev)
 	return 0;
 }
 
+/*
+ * The domains are still on if the suspend was aborted before the noirq phase, or
+ * with pm_test=devices. The PHY is off by then and only comes back after a power
+ * cycle. Runtime PM can't turn a domain off before the system resume is complete,
+ * so use the system sleep calls. They don't lock the domain, which is fine here:
+ * the host is the only device in these two.
+ */
+static int ufs_malibu_cycle_domains(struct ufs_malibu *ufs)
+{
+	int ret;
+
+	dev_pm_genpd_suspend(ufs->core_pd);
+	dev_pm_genpd_suspend(ufs->prep_pd);
+	ret = ufs_malibu_wait_prep_state(ufs, MALIBU_UFS_PSM_PREP_OFF);
+	dev_pm_genpd_resume(ufs->prep_pd);
+	dev_pm_genpd_resume(ufs->core_pd);
+	if (ret)
+		return ret;
+	if (ufs->prep_resume_err)
+		return ufs->prep_resume_err;
+
+	/* Set from the notifier when the prep domain is turned on. */
+	return ufs->prep_prepared ? 0 : -EIO;
+}
+
 static int ufs_malibu_resume(struct device *dev)
 {
 	struct ufs_hba *hba = dev_get_drvdata(dev);
@@ -746,30 +771,10 @@ static int ufs_malibu_resume(struct device *dev)
 		return ufs->prep_resume_err;
 	}
 	if (!ufs->prep_prepared) {
-		/*
-		 * pm_test=devices skips noirq genpd power collapse; cycle the
-		 * UFS domains explicitly so HsioSUfs.v re-runs cold PHY init.
-		 */
-		if (ufs->core_pd_active) {
-			pm_runtime_put_sync_suspend(ufs->core_pd);
-			ufs->core_pd_active = false;
-		}
-		pm_runtime_put_sync_suspend(ufs->prep_pd);
-		ret = pm_runtime_resume_and_get(ufs->prep_pd);
-		if (ret < 0) {
-			dev_err(dev, "resume: prep_pd get failed: %d\n", ret);
+		ret = ufs_malibu_cycle_domains(ufs);
+		if (ret) {
+			dev_err(dev, "resume: power cycle failed: %d\n", ret);
 			return ret;
-		}
-		if (ufs->prep_resume_err) {
-			dev_err(dev, "resume: prep_pd notify err: %d\n", ufs->prep_resume_err);
-			return ufs->prep_resume_err;
-		}
-		if (!ufs->prep_prepared) {
-			ret = ufs_malibu_phy_prepare(&ufs->phy);
-			if (ret) {
-				dev_err(dev, "resume: phy_prepare failed: %d\n", ret);
-				return ret;
-			}
 		}
 	}
 	if (!ufs->core_pd_active) {
