@@ -67,7 +67,7 @@ static void guard_test_hysteresis(struct kunit *test)
 		{  0, 250,  2 }, {  5, 250,  2 }, {  0, 205,  0 },
 	};
 	static const struct guard_table *const tbl[] = {
-		&guard_table_default, &guard_table_husky,
+		&guard_table_default, &guard_table_husky, &guard_table_felix,
 	};
 	int i, t;
 
@@ -85,6 +85,7 @@ static void guard_test_top_tier(struct kunit *test)
 {
 	static const int def[GUARD_NBANDS] = { 1, 2, 2, 2, 1, 0 };
 	static const int husky[GUARD_NBANDS] = { 1, 3, 3, 3, 1, 0 };
+	static const int felix[GUARD_NBANDS] = { 3, 4, 4, 4, 2, 0 };
 	int b;
 
 	for (b = 0; b < GUARD_NBANDS; b++) {
@@ -92,7 +93,37 @@ static void guard_test_top_tier(struct kunit *test)
 				    def[b], "band %d", b);
 		KUNIT_EXPECT_EQ_MSG(test, guard_top_tier(&guard_table_husky, b),
 				    husky[b], "band %d", b);
+		KUNIT_EXPECT_EQ_MSG(test, guard_top_tier(&guard_table_felix, b),
+				    felix[b], "band %d", b);
 	}
+}
+
+static void guard_test_worst_decic(struct kunit *test)
+{
+	static const struct {
+		int a;
+		int b;
+		int worst;
+	} c[] = {
+		/* Same band: the warmer */
+		{ 250, 300, 300 }, { 300, 250, 300 },
+		/* A cold cell beside a warm one */
+		{  50, 300,  50 }, { 300,  50,  50 },
+		{ 150, 300, 150 },
+		/* A hot cell beside a warm one */
+		{ 300, 470, 470 }, { 500, 300, 500 },
+		/* 0-10 C and 48-55 C charge the same at the lowest tier */
+		{  50, 500, 500 },
+		/* Out of range wins, whichever side */
+		{  -1, 300,  -1 }, { 300, 550, 550 }, { 550,  -1, 550 },
+	};
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(c); i++)
+		KUNIT_EXPECT_EQ_MSG(test,
+				    guard_worst_decic(&guard_table_felix,
+						      c[i].a, c[i].b),
+				    c[i].worst, "%d and %d", c[i].a, c[i].b);
 }
 
 struct guard_tier_case {
@@ -150,6 +181,21 @@ static void guard_test_tier_steps_husky(struct kunit *test)
 	guard_test_tiers(test, &guard_table_husky, c, ARRAY_SIZE(c));
 }
 
+static void guard_test_tier_steps_felix(struct kunit *test)
+{
+	static const struct guard_tier_case c[] = {
+		{ 2, 0, 3700000, 0 }, { 2, 0, 4099999, 0 },
+		{ 2, 0, 4100000, 1 }, { 2, 0, 4200000, 2 },
+		{ 2, 0, 4250000, 3 }, { 2, 0, 4299999, 3 },
+		{ 2, 0, 4300000, 4 }, { 2, 0, 4480000, 4 },
+		{ 2, 4, 3700000, 4 },
+		{ 0, 0, 4400000, 3 }, { 4, 0, 4400000, 2 },
+		{ 5, 0, 4400000, 0 }, { 1, 0, 4400000, 4 },
+	};
+
+	guard_test_tiers(test, &guard_table_felix, c, ARRAY_SIZE(c));
+}
+
 static void guard_test_table(struct kunit *test, const struct guard_table *tbl,
 			     int ntiers, const u32 *cv_mv,
 			     const u8 (*cc_pct)[GUARD_MAX_TIERS])
@@ -202,6 +248,23 @@ static void guard_test_husky_table(struct kunit *test)
 	};
 
 	guard_test_table(test, &guard_table_husky, 4, cv_mv, cc_pct);
+}
+
+static void guard_test_felix_table(struct kunit *test)
+{
+	static const u32 cv_mv[GUARD_MAX_TIERS] = {
+		4100, 4200, 4250, 4300, 4480
+	};
+	static const u8 cc_pct[GUARD_NBANDS][GUARD_MAX_TIERS] = {
+		{  30,  30,  10,  10,  0 },
+		{  50,  50,  30,  30, 30 },
+		{ 100, 100, 100,  70, 50 },
+		{  80,  80,  50,  50, 50 },
+		{  50,  50,  50,   0,  0 },
+		{  30,   0,   0,   0,  0 },
+	};
+
+	guard_test_table(test, &guard_table_felix, 5, cv_mv, cc_pct);
 }
 
 struct guard_limit_case {
@@ -882,10 +945,13 @@ static struct kunit_case guard_test_cases[] = {
 	KUNIT_CASE(guard_test_band_edges),
 	KUNIT_CASE(guard_test_hysteresis),
 	KUNIT_CASE(guard_test_top_tier),
+	KUNIT_CASE(guard_test_worst_decic),
 	KUNIT_CASE(guard_test_tier_steps_default),
 	KUNIT_CASE(guard_test_tier_steps_husky),
+	KUNIT_CASE(guard_test_tier_steps_felix),
 	KUNIT_CASE(guard_test_default_table),
 	KUNIT_CASE(guard_test_husky_table),
+	KUNIT_CASE(guard_test_felix_table),
 	KUNIT_CASE(guard_test_limits_default),
 	KUNIT_CASE(guard_test_limits_husky),
 	KUNIT_CASE(guard_test_limits_capped),

@@ -56,13 +56,18 @@ static char guard_psy[32] = "max170xx_battery";
 module_param_string(guard_psy, guard_psy, sizeof(guard_psy), 0444);
 MODULE_PARM_DESC(guard_psy, "Battery power supply whose temp and voltage_now the guard reads");
 
+static char guard_psy2[32];
+module_param_string(guard_psy2, guard_psy2, sizeof(guard_psy2), 0444);
+MODULE_PARM_DESC(guard_psy2,
+		 "Second battery power supply, for a pack of two cells with a gauge each: the guard needs both readings and follows the more restrictive temperature and the higher voltage. Default none.");
+
 #define STOP_RESUME_GAP			5	/* resume at end - 5 when start is 0 */
 
 #define GUARD_PERIOD_MS			30000
 #define GUARD_RETRY_MS			2000	/* while there is no reading */
 #define GUARD_HYST_DECIC		20	/* 2.0 C into a band before relaxing */
 #define GUARD_NBANDS			6
-#define GUARD_MAX_TIERS			4
+#define GUARD_MAX_TIERS			5
 
 /* Band i is [guard_temp_decic[i], guard_temp_decic[i + 1]), in 0.1 C */
 static const int guard_temp_decic[GUARD_NBANDS + 1] = {
@@ -112,6 +117,24 @@ static const struct guard_table guard_table_husky = {
 		{ 100, 100, 100, 50 },	/* 42-46 C */
 		{  50,  50,   0,  0 },	/* 46-48 C */
 		{  30,   0,   0,  0 },	/* 48-55 C */
+	},
+};
+
+/*
+ * Pixel Fold (felix): the google,battery node in Google's
+ * kernel/devices/google/felix, branch android-gs-felix-6.1-android16,
+ * dts/gs201-felix-battery.dtsi: the 4727 mAh of both cells together.
+ */
+static const struct guard_table guard_table_felix = {
+	.ntiers = 5,
+	.cv_mv = { 4100, 4200, 4250, 4300, 4480 },
+	.cc_pct = {
+		{  30,  30,  10,  10,  0 },	/*  0-10 C */
+		{  50,  50,  30,  30, 30 },	/* 10-20 C */
+		{ 100, 100, 100,  70, 50 },	/* 20-42 C */
+		{  80,  80,  50,  50, 50 },	/* 42-46 C */
+		{  50,  50,  50,   0,  0 },	/* 46-48 C */
+		{  30,   0,   0,   0,  0 },	/* 48-55 C */
 	},
 };
 
@@ -1007,7 +1030,8 @@ static int psy_changed(struct notifier_block *nb, unsigned long evt, void *data)
 	if (evt == PSY_EVENT_PROP_CHANGED &&
 	    (READ_ONCE(chg->guard_no_reading) ||
 	     READ_ONCE(chg->end_threshold) < 100) &&
-	    !strcmp(psy->desc->name, chg->bat_psy ?: guard_psy))
+	    (!strcmp(psy->desc->name, chg->bat_psy ?: guard_psy) ||
+	     (guard_psy2[0] && !strcmp(psy->desc->name, guard_psy2))))
 		mod_delayed_work(system_wq, &chg->guard_work, 0);
 
 	if (!strnstr(psy->desc->name, psy_name, strlen(psy_name)) ||
@@ -1138,16 +1162,39 @@ static const struct guard_table *guard_select_table(void)
 {
 	if (of_machine_is_compatible("google,zuma-husky"))
 		return &guard_table_husky;
+	if (of_machine_is_compatible("google,gs201-felix"))
+		return &guard_table_felix;
 	return &guard_table_default;
 }
 
-static int guard_read(int *decic, int *uv)
+/*
+ * Of two cells' temperatures, the one in the more restrictive band: out of
+ * range before anything, then the band that charges least at its lowest
+ * tier, then the warmer.
+ */
+static int guard_worst_decic(const struct guard_table *tbl, int a, int b)
+{
+	int ba = guard_classify(a), bb = guard_classify(b);
+	unsigned int sa, sb;
+
+	if (ba < 0)
+		return a;
+	if (bb < 0)
+		return b;
+	sa = guard_band_score(tbl, ba);
+	sb = guard_band_score(tbl, bb);
+	if (sa != sb)
+		return sa < sb ? a : b;
+	return max(a, b);
+}
+
+static int guard_read_one(const char *name, int *decic, int *uv)
 {
 	union power_supply_propval val;
 	struct power_supply *psy;
 	int ret;
 
-	psy = power_supply_get_by_name(guard_psy);
+	psy = power_supply_get_by_name(name);
 	if (!psy)
 		return -ENODEV;
 
@@ -1161,6 +1208,21 @@ static int guard_read(int *decic, int *uv)
 	power_supply_put(psy);
 
 	return ret;
+}
+
+static int guard_read(const struct guard_table *tbl, int *decic, int *uv)
+{
+	int decic2, uv2, ret;
+
+	ret = guard_read_one(guard_psy, decic, uv);
+	if (ret || !guard_psy2[0])
+		return ret;
+	ret = guard_read_one(guard_psy2, &decic2, &uv2);
+	if (ret)
+		return ret;
+	*decic = guard_worst_decic(tbl, *decic, decic2);
+	*uv = max(*uv, uv2);
+	return 0;
 }
 
 /* Set one of the two inhibit flags; the mode follows the two together */
@@ -1327,7 +1389,8 @@ static void guard_work_item(struct work_struct *work)
 	if (!chg->guard_active) {
 		chg->guard_active = true;
 		chg->guard_band = -2;
-		dev_info(chg->dev, "temperature guard on (%s)\n", guard_psy);
+		dev_info(chg->dev, "temperature guard on (%s%s%s)\n", guard_psy,
+			 guard_psy2[0] ? ", " : "", guard_psy2);
 	}
 
 	/*
@@ -1335,7 +1398,7 @@ static void guard_work_item(struct work_struct *work)
 	 * still starting (it answers once its model load is done), so look
 	 * again soon instead of a guard period later.
 	 */
-	read_ok = !guard_read(&decic, &uv);
+	read_ok = !guard_read(tbl, &decic, &uv);
 	WRITE_ONCE(chg->guard_no_reading, !read_ok);
 	if (!read_ok)
 		next_ms = GUARD_RETRY_MS;
@@ -1343,8 +1406,8 @@ static void guard_work_item(struct work_struct *work)
 
 	if (band < 0) {
 		if (chg->guard_band != -1 && !read_ok)
-			dev_warn(chg->dev, "no reading from %s: charging inhibited\n",
-				 guard_psy);
+			dev_warn(chg->dev, "no reading from %s%s%s: charging inhibited\n",
+				 guard_psy, guard_psy2[0] ? " or " : "", guard_psy2);
 		else if (chg->guard_band != -1)
 			dev_info(chg->dev, "battery %s%d.%d C: charging inhibited\n",
 				 decic < 0 ? "-" : "", abs(decic) / 10,
