@@ -437,12 +437,11 @@ static int ufs_qcom_host_reset(struct ufs_hba *hba)
 {
 	int ret;
 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
-	bool reenable_intr;
 
 	if (!host->core_reset)
 		return 0;
 
-	reenable_intr = hba->is_irq_enabled;
+	host->restore_irq_after_reset |= hba->is_irq_enabled;
 	ufshcd_disable_irq(hba);
 
 	ret = reset_control_assert(host->core_reset);
@@ -468,8 +467,10 @@ static int ufs_qcom_host_reset(struct ufs_hba *hba)
 
 	usleep_range(1000, 1100);
 
-	if (reenable_intr)
+	if (host->restore_irq_after_reset) {
+		host->restore_irq_after_reset = false;
 		ufshcd_enable_irq(hba);
+	}
 
 	return 0;
 }

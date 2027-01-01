@@ -351,6 +351,8 @@ struct ufs_qcom_host {
 
 	/* Reset control of HCI */
 	struct reset_control *core_reset;
+	/* Preserve IRQ restore intent until a complete reset succeeds. */
+	bool restore_irq_after_reset;
 	struct reset_controller_dev rcdev;
 
 	struct gpio_desc *device_reset;
