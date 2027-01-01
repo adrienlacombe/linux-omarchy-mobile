@@ -28,6 +28,31 @@
 	 */
 	soc_id = <0x09855001 0x0>;
 
+	battery: battery {
+		compatible = "simple-battery";
+		/* Both cells: google,chg-battery-capacity */
+		charge-full-design-microamp-hours = <4727000>;
+		/* google,fv-max-uv, the top of google,chg-cv-limits */
+		voltage-max-design-microvolt = <4480000>;
+		/* VEmpty of the ATL model */
+		voltage-min-design-microvolt = <3300000>;
+		constant-charge-voltage-max-microvolt = <4480000>;
+		/* 0.3 C, rounded down to a charger step */
+		constant-charge-current-max-microamp = <1400060>;
+	};
+
+	/*
+	 * ABL reads the reboot reason from the MAX77759's MAXQ user memory,
+	 * not from the PMU register syscon-reboot-mode writes. Only
+	 * bootloader is mapped: an unmapped reason writes nothing.
+	 */
+	reboot-mode {
+		compatible = "nvmem-reboot-mode";
+		nvmem-cells = <&nvmem_reboot_mode>;
+		nvmem-cell-names = "reboot-mode";
+		mode-bootloader = <0x800000fc>;
+	};
+
 	chosen {
 		/*
 		 * ABL requires bootargs and appends its own, including
@@ -166,6 +191,20 @@
 		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
 		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
 	};
+
+	if_pmic_fg_int: if-pmic-fg-int-pins {
+		samsung,pins = "gpa9-3";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_UP>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+
+	if_pmic_int: if-pmic-int-pins {
+		samsung,pins = "gpa9-4";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_UP>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
 };
 
 &acpm_ipc {
@@ -212,6 +251,13 @@
 };
 
 &pinctrl_far_alive {
+	sec_gauge_int: sec-gauge-int-pins {
+		samsung,pins = "gpa7-3";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_UP>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+
 	cover_ts_irq: cover-ts-irq-pins {
 		samsung,pins = "gpa6-7";
 		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
@@ -278,5 +324,126 @@
 		controller-data {
 			samsung,spi-feedback-delay = <1>;
 		};
+	};
+};
+
+/*
+ * MAX77759 on USI13, as on the Pixel 7 Pro: PMIC 0x66 (interrupt gpa9-4),
+ * fuel gauge 0x36 (gpa9-3), charger 0x69. The Type-C port controller
+ * (0x25) is not described: it would take over the USB link. This gauge
+ * sees only the base cell.
+ */
+&usi13 {
+	samsung,mode = <USI_MODE_I2C>;
+	status = "okay";
+};
+
+&hsi2c_13 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	fuel-gauge@36 {
+		compatible = "maxim,max77759-fg";
+		reg = <0x36>;
+		interrupts-extended = <&gpa9 3 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&if_pmic_fg_int>;
+		pinctrl-names = "default";
+		/* maxim,rsense-default = <500> (10 uOhm units) */
+		shunt-resistor-micro-ohms = <5000>;
+
+		/*
+		 * The base cell's ATL model (1 kOhm ID), atl-pack-b-1k in
+		 * dts/gs201-felix-battery-data.dtsi of Google's
+		 * kernel/devices/google/felix, the gauge's live VEmpty,
+		 * IChgTerm and RelaxCfg on this pack. FilterCfg is
+		 * maxim,filtercfg-default. Written only after a gauge POR.
+		 */
+		maxim,fg-model = /bits/ 16 <
+			0xa500 0xae30 0xb720 0xba50 0xbcb0 0xbe40 0xbfb0 0xc0b0
+			0xc280 0xc6c0 0xc970 0xce80 0xd1c0 0xd470 0xda60 0xdeb0
+			0x0080 0x0210 0x0d00 0x0f70 0x1a00 0x0d90 0x14d0 0x0a50
+			0x0970 0x07a0 0x06e0 0x05f0 0x05f0 0x07f0 0x04e0 0x04e0
+			0x0200 0x0200 0x0200 0x0200 0x0200 0x0200 0x0200 0x0200
+			0x0200 0x0200 0x0200 0x0200 0x0200 0x0200 0x0200 0x0200
+		>;
+		maxim,fg-params = /bits/ 16 <
+			0xf060	/* IAvgEmpty */
+			0x0838	/* RelaxCfg */
+			0x260e	/* LearnCfg */
+			0x4217	/* Config */
+			0x0090	/* Config2 */
+			0x5a05	/* FullSOCThr */
+			0x02e9	/* FullCapRep */
+			0x02e9	/* DesignCap */
+			0x3200	/* dPAcc */
+			0x00ba	/* dQAcc */
+			0x02e9	/* FullCapNom */
+			0xa55a	/* VEmpty */
+			0x1b00	/* QRTable00 */
+			0x0b80	/* QRTable10 */
+			0x0480	/* QRTable20 */
+			0x0280	/* QRTable30 */
+			0x0520	/* RComp0 */
+			0x1402	/* TempCo */
+			0x01d3	/* IChgTerm */
+			0xed51	/* TGain */
+			0x1eba	/* TOff */
+			0x0014	/* Curve */
+			0x3870	/* MiscCfg */
+			0x1900	/* AtRate */
+			0x2241	/* ConvgCfg */
+			0xc624	/* FilterCfg */
+			0x2d00	/* TaskPeriod */
+		>;
+	};
+
+	pmic@66 {
+		compatible = "maxim,max77759";
+		reg = <0x66>;
+		interrupts-extended = <&gpa9 4 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&if_pmic_int>;
+		pinctrl-names = "default";
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		/* for the charger cell */
+		monitored-battery = <&battery>;
+
+		nvmem-0 {
+			compatible = "maxim,max77759-nvmem";
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				nvmem_reboot_mode: reboot-mode@0 {
+					reg = <0x0 0x4>;
+				};
+			};
+		};
+	};
+};
+
+/*
+ * The secondary cell's MAX17201 (3 mOhm sense, its nRSense) on USI15.
+ * The bus also holds the battery EEPROM, the wireless charger and the
+ * haptics; they are not described.
+ */
+&usi15 {
+	samsung,mode = <USI_MODE_I2C>;
+	status = "okay";
+};
+
+&hsi2c_15 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	fuel-gauge@36 {
+		compatible = "maxim,max17201";
+		reg = <0x36>, <0xb>;
+		reg-names = "m5", "nvmem";
+		interrupts-extended = <&gpa7 3 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&sec_gauge_int>;
+		pinctrl-names = "default";
 	};
 };
