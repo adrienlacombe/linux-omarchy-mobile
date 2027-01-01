@@ -368,7 +368,45 @@ static int sc8280xp_snd_hw_free(struct snd_pcm_substream *substream)
 	return qcom_snd_sdw_hw_free(substream, &data->stream_prepared[cpu_dai->id]);
 }
 
+/*
+ * Do not start a DisplayPort stream while nothing is connected. The DSP waits
+ * half a second for a link that is down and fails, and then it also fails the
+ * first start after the next connect, when userspace moves its streams over.
+ */
+static int sc8280xp_snd_trigger(struct snd_pcm_substream *substream, int cmd)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct sc8280xp_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct snd_soc_jack *dp_jack;
+
+	switch (cpu_dai->id) {
+	case DISPLAY_PORT_RX_0:
+		dp_jack = &data->dp_jack[0];
+		break;
+	case DISPLAY_PORT_RX_1 ... DISPLAY_PORT_RX_7:
+		dp_jack = &data->dp_jack[cpu_dai->id - DISPLAY_PORT_RX_1 + 1];
+		break;
+	default:
+		return 0;
+	}
+
+	switch (cmd) {
+	case SNDRV_PCM_TRIGGER_START:
+	case SNDRV_PCM_TRIGGER_RESUME:
+	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+		if (!(dp_jack->status & SND_JACK_AVOUT))
+			return -ENODEV;
+		break;
+	default:
+		break;
+	}
+
+	return 0;
+}
+
 static const struct snd_soc_ops sc8280xp_be_ops = {
+	.trigger = sc8280xp_snd_trigger,
 	.startup = qcom_snd_sdw_startup,
 	.shutdown = qcom_snd_sdw_shutdown,
 	.hw_params = sc8280xp_snd_hw_params,
