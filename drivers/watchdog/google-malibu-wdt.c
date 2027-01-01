@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <linux/bits.h>
+#include <linux/cleanup.h>
 #include <linux/clk.h>
 #include <linux/io.h>
 #include <linux/limits.h>
+#include <linux/minmax.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/property.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -23,10 +26,15 @@
 #define MALIBU_WDT_UNLOCK		0x00c0ffee
 #define MALIBU_WDT_LOCK			0
 
+/* The 32-bit counter runs at 38.4 MHz, so it cannot hold more than 111 s. */
+#define MALIBU_WDT_SUSPEND_SEC		105
+
 struct malibu_wdt {
 	void __iomem *base;
-	spinlock_t lock; /* Serializes the key and reload register sequence. */
+	spinlock_t lock; /* Protects the key and reload sequence and suspended. */
 	u32 reload;
+	u32 suspend_reload;
+	bool suspended;
 	struct watchdog_device wdd;
 };
 
@@ -55,7 +63,8 @@ static int malibu_wdt_ping(struct watchdog_device *wdd)
 		ret = -EIO;
 		goto out;
 	}
-	writel(wdt->reload, wdt->base + MALIBU_WDT_RELOAD);
+	writel(wdt->suspended ? wdt->suspend_reload : wdt->reload,
+	       wdt->base + MALIBU_WDT_RELOAD);
 	writel(MALIBU_WDT_LOCK, wdt->base + MALIBU_WDT_KEY);
 	if (readl(wdt->base + MALIBU_WDT_CTRL) & MALIBU_WDT_CTRL_UNLOCKED)
 		ret = -EIO;
@@ -114,11 +123,14 @@ static int malibu_wdt_probe(struct platform_device *pdev)
 
 	spin_lock_init(&wdt->lock);
 	wdt->reload = timeout * rate;
+	wdt->suspend_reload = clamp_t(u64, (u64)MALIBU_WDT_SUSPEND_SEC * rate,
+				      wdt->reload, U32_MAX);
 	wdt->wdd.info = &malibu_wdt_info;
 	wdt->wdd.ops = &malibu_wdt_ops;
 	wdt->wdd.parent = dev;
 	wdt->wdd.timeout = timeout;
 	wdt->wdd.max_hw_heartbeat_ms = timeout * MSEC_PER_SEC;
+	platform_set_drvdata(pdev, wdt);
 	watchdog_set_drvdata(&wdt->wdd, wdt);
 	watchdog_set_nowayout(&wdt->wdd, true);
 
@@ -135,6 +147,35 @@ static int malibu_wdt_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static int malibu_wdt_set_suspended(struct device *dev, bool suspended)
+{
+	struct malibu_wdt *wdt = dev_get_drvdata(dev);
+
+	scoped_guard(spinlock_irqsave, &wdt->lock)
+		wdt->suspended = suspended;
+
+	return malibu_wdt_ping(&wdt->wdd);
+}
+
+static int malibu_wdt_suspend(struct device *dev)
+{
+	int ret;
+
+	ret = malibu_wdt_set_suspended(dev, true);
+	if (ret)
+		malibu_wdt_set_suspended(dev, false);
+
+	return ret;
+}
+
+static int malibu_wdt_resume(struct device *dev)
+{
+	return malibu_wdt_set_suspended(dev, false);
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(malibu_wdt_pm_ops, malibu_wdt_suspend,
+				malibu_wdt_resume);
+
 static const struct of_device_id malibu_wdt_of_match[] = {
 	{ .compatible = "google,malibu-wdt" },
 	{ }
@@ -145,6 +186,7 @@ static struct platform_driver malibu_wdt_driver = {
 	.driver = {
 		.name = "google-malibu-wdt",
 		.of_match_table = malibu_wdt_of_match,
+		.pm = pm_sleep_ptr(&malibu_wdt_pm_ops),
 		.suppress_bind_attrs = true,
 	},
 };
