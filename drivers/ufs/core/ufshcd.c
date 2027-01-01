@@ -10246,6 +10246,7 @@ static void ufshcd_hba_exit(struct ufs_hba *hba)
 		ufshcd_exit_clk_gating(hba);
 		if (hba->eh_wq)
 			destroy_workqueue(hba->eh_wq);
+		ufshcd_release_irq(hba);
 		ufs_debugfs_hba_exit(hba);
 		ufshcd_vops_exit(hba);
 		ufshcd_setup_vreg(hba, false);
@@ -10253,6 +10254,8 @@ static void ufshcd_hba_exit(struct ufs_hba *hba)
 		ufshcd_setup_hba_vreg(hba, false);
 		hba->is_powered = false;
 		ufs_put_device_desc(hba);
+	} else {
+		ufshcd_release_irq(hba);
 	}
 	sysfs_put(hba->dme_qos_sysfs_handle);
 }
@@ -11204,7 +11207,6 @@ void ufshcd_remove(struct ufs_hba *hba)
 	err = ufshcd_hba_stop(hba);
 	if (err)
 		dev_err(hba->dev, "Controller stop failed during remove: %d\n", err);
-	ufshcd_release_irq(hba);
 	ufshcd_release_mcq_esi(hba);
 	ufshcd_hba_exit(hba);
 }
@@ -11436,7 +11438,6 @@ static void ufshcd_abort_init(struct ufs_hba *hba)
 	err = ufshcd_hba_stop(hba);
 	if (err)
 		dev_err(hba->dev, "Controller stop failed during probe cleanup: %d\n", err);
-	ufshcd_release_irq(hba);
 	ufshcd_release_mcq_esi(hba);
 	ufshcd_release(hba);
 
