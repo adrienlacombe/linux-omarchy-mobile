@@ -2106,22 +2106,17 @@ static int max17042_probe(struct i2c_client *client, struct device *dev, int irq
 
 static int max17042_i2c_probe(struct i2c_client *client)
 {
-	const struct i2c_device_id *id = i2c_client_get_device_id(client);
-	const struct acpi_device_id *acpi_id = NULL;
-	struct device *dev = &client->dev;
 	enum max170xx_chip_type chip_type;
 
-	if (id) {
-		chip_type = id->driver_data;
-	} else {
-		acpi_id = acpi_match_device(dev->driver->acpi_match_table, dev);
-		if (!acpi_id)
-			return -ENODEV;
+	/*
+	 * Covers OF (including fallback compatibles, whose first entry is
+	 * not in the i2c_device_id table), ACPI and the i2c_device_id table.
+	 */
+	chip_type = (uintptr_t)i2c_get_match_data(client);
+	if (chip_type == MAXIM_DEVICE_TYPE_UNKNOWN)
+		return -ENODEV;
 
-		chip_type = acpi_id->driver_data;
-	}
-
-	return max17042_probe(client, dev, client->irq, chip_type);
+	return max17042_probe(client, &client->dev, client->irq, chip_type);
 }
 
 static int max17042_platform_probe(struct platform_device *pdev)
@@ -2204,8 +2199,8 @@ static const struct of_device_id max17042_dt_match[] __used = {
 		.data = (void *) MAXIM_DEVICE_TYPE_MAX17050 },
 	{ .compatible = "maxim,max17055",
 		.data = (void *) MAXIM_DEVICE_TYPE_MAX17055 },
-	{ .compatible = "maxim,max77705-battery",
-		.data = (void *) MAXIM_DEVICE_TYPE_MAX17047 },
+	/* simple-mfd-i2c owns this I2C device and creates our platform device */
+	{ .compatible = "maxim,max77705-battery" },
 	{ .compatible = "maxim,max77759-fg",
 		.data = (void *) MAXIM_DEVICE_TYPE_MAX77759 },
 	{ .compatible = "maxim,max77849-battery",
