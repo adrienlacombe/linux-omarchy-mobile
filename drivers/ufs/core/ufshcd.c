@@ -10178,7 +10178,7 @@ static int ufshcd_variant_hba_init(struct ufs_hba *hba)
 	return err;
 }
 
-static int ufshcd_hba_init(struct ufs_hba *hba, bool link_only)
+static int ufshcd_hba_init(struct ufs_hba *hba)
 {
 	int err;
 
@@ -10220,11 +10220,6 @@ static int ufshcd_hba_init(struct ufs_hba *hba, bool link_only)
 	if (err)
 		goto out_disable_vreg;
 
-	if (!link_only) {
-		ufs_debugfs_hba_init(hba);
-		ufs_fault_inject_hba_init(hba);
-	}
-
 	hba->is_powered = true;
 	goto out;
 
@@ -10247,7 +10242,6 @@ static void ufshcd_hba_exit(struct ufs_hba *hba)
 		if (hba->eh_wq)
 			destroy_workqueue(hba->eh_wq);
 		ufshcd_release_irq(hba);
-		ufs_debugfs_hba_exit(hba);
 		ufshcd_vops_exit(hba);
 		ufshcd_setup_vreg(hba, false);
 		ufshcd_setup_clocks(hba, false);
@@ -11199,6 +11193,7 @@ void ufshcd_remove(struct ufs_hba *hba)
 	ufs_bsg_remove(hba);
 	ufs_rpmb_remove(hba);
 	ufs_sysfs_remove_nodes(hba->dev);
+	ufs_debugfs_hba_exit(hba);
 	cancel_delayed_work_sync(&hba->ufs_rtc_update_work);
 	ufshcd_free_tmf_queue(hba);
 	ufshcd_remove_scsi_host(hba);
@@ -11513,7 +11508,7 @@ static int ufshcd_init_common(struct ufs_hba *hba, void __iomem *mmio_base, unsi
 	 */
 	hba->vcc_off_delay_us = 2000;
 
-	err = ufshcd_hba_init(hba, link_only);
+	err = ufshcd_hba_init(hba);
 	if (err)
 		goto out_error;
 
@@ -11712,6 +11707,8 @@ initialized:
 	ufs_sysfs_add_nodes(hba->dev);
 	hba->dme_qos_sysfs_handle = sysfs_get_dirent(hba->dev->kobj.sd,
 						     "dme_qos_notification");
+	ufs_debugfs_hba_init(hba);
+	ufs_fault_inject_hba_init(hba);
 	async_schedule(ufshcd_async_scan, hba);
 
 	device_enable_async_suspend(dev);
