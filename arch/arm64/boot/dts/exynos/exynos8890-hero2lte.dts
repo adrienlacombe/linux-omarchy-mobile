@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+/*
+ * Samsung Galaxy S7 edge (hero2lte, SM-G935) device tree source
+ *
+ * Copyright (c) 2025 Ivaylo Ivanov <ivo.ivanov.ivanov1@gmail.com>
+ */
+
+#include "exynos8890-hero-common.dtsi"
+
+/ {
+	model = "Samsung Galaxy S7 edge (SM-G935)";
+	compatible = "samsung,hero2lte", "samsung,exynos8890";
+	chassis-type = "handset";
+};
