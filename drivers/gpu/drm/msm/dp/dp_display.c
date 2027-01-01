@@ -698,10 +698,15 @@ static void msm_dp_display_audio_notify_disable(struct msm_dp_display_private *d
 {
 	struct msm_dp *msm_dp_display = &dp->msm_dp_display;
 
+	/*
+	 * Signal the disconnect event, also when no audio is playing: the jack
+	 * would stay on while the link is down, and a stream started then gets
+	 * no clock.
+	 */
+	msm_dp_display_handle_plugged_change(msm_dp_display, false);
+
 	/* wait only if audio was enabled */
 	if (msm_dp_display->audio_enabled) {
-		/* signal the disconnect event */
-		msm_dp_display_handle_plugged_change(msm_dp_display, false);
 		if (!wait_for_completion_timeout(&dp->audio_comp,
 				HZ * 5))
 			DRM_ERROR("audio comp timeout\n");
