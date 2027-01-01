@@ -182,6 +182,26 @@ static int q6dma_hw_params(struct snd_pcm_substream *substream,
 	return 0;
 }
 
+/*
+ * Stop the port before the codec is shut down: the display driver waits for
+ * that before it turns the link off, and a port which is still running when
+ * its clock goes away makes the DSP fail the next start.
+ */
+static int q6hdmi_hw_free(struct snd_pcm_substream *substream, struct snd_soc_dai *dai)
+{
+	struct q6apm_lpass_dai_data *dai_data = dev_get_drvdata(dai->dev);
+	int rc;
+
+	if (dai_data->is_port_started[dai->id]) {
+		rc = q6apm_graph_stop(dai_data->graph[dai->id]);
+		dai_data->is_port_started[dai->id] = false;
+		if (rc < 0)
+			dev_err(dai->dev, "failed to stop APM port (%d)\n", rc);
+	}
+
+	return 0;
+}
+
 static void q6apm_lpass_dai_shutdown(struct snd_pcm_substream *substream, struct snd_soc_dai *dai)
 {
 	struct q6apm_lpass_dai_data *dai_data = dev_get_drvdata(dai->dev);
@@ -430,6 +450,7 @@ static const struct snd_soc_dai_ops q6hdmi_ops = {
 	.startup	= q6apm_lpass_dai_startup,
 	.shutdown	= q6apm_lpass_dai_shutdown,
 	.hw_params	= q6hdmi_hw_params,
+	.hw_free	= q6hdmi_hw_free,
 	.set_fmt	= q6i2s_set_fmt,
 	.trigger	= q6apm_lpass_dai_trigger,
 };
