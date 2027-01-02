@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
+/* Copyright (c) 2024, Google LLC. All rights reserved. */
 
 #include <linux/bitfield.h>
 #include <linux/bitmap.h>
