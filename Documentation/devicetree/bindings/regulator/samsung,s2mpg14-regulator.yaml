@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/regulator/samsung,s2mpg14-regulator.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung S2MPG14 Power Management IC regulators
+
+maintainers:
+  - W4HO <87742609+W4HO-ham@users.noreply.github.com>
+
+description: |
+  S2MPG14 provides programmable voltage outputs. This binding covers
+  LDO4M, LDO8M, LDO9M, LDO19M and LDO25M. Board descriptions specify their
+  consumers and operating constraints.
+
+patternProperties:
+  "^ldo(4|8|9|19|25)m$":
+    type: object
+    $ref: regulator.yaml#
+    unevaluatedProperties: false
+    properties:
+      regulator-ramp-delay: false
+
+additionalProperties: false

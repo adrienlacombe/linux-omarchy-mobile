@@ -1,0 +1,891 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Google Pixel 7a (lynx) - M1 bring-up board file.
+ *
+ * USB (NCM + ACM), the cluster watchdogs from gs201.dtsi, a
+ * simple-framebuffer on the buffer ABL leaves DPP0 scanning out, UFS,
+ * the touchscreen and the volume and power keys. The panel driver and
+ * the GPU stay disabled.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+#include "gs201.dtsi"
+
+/ {
+	model = "Google Pixel 7a";
+	compatible = "google,gs201-lynx", "google,gs201";
+
+	/*
+	 * lynx's SoC is the IPOP package (ro.boot.hw.soc.pkg_mode 1). ABL picks
+	 * its base DTB on /soc_compatible, not /soc_id: stock's
+	 * vendor_kernel_boot carries a0 and b0 (soc_id) and b0_v2-ipop, and the
+	 * live tree on this phone is the IPOP one.
+	 */
+	soc_compatible {
+		B0_IPOP {
+			description = "B0,IPOP";
+			product_id = <0x9855>;
+			major = <0x1>;
+			minor = <0x0>;
+			pkg_mode = <0x1>;
+		};
+	};
+
+	chosen {
+		/* ABL requires bootargs to exist; it appends its own after these. */
+		bootargs = "console=tty0 fbcon=font:TER16x32 panic=10 clk_ignore_unused pd_ignore_unused rdinit=/init omamobile.ufs-probe";
+		#address-cells = <2>;
+		#size-cells = <1>;
+		ranges;
+
+		/*
+		 * ABL leaves DECON0 -> DSIM0 -> panel (sdc-s6e3fc5) running in
+		 * command mode with DPP0 scanning 0xfac00000 (RDMA_BASEADDR_Y8,
+		 * read on this phone). There is no panel driver, so no panel
+		 * phandle; the size comes from this node.
+		 */
+		framebuffer0: framebuffer@fac00000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0xfac00000 (1080 * 2400 * 4)>;
+			memory-region = <&cont_splash_mem>;
+			width = <1080>;
+			height = <2400>;
+			stride = <(1080 * 4)>;
+			format = "a8r8g8b8";
+		};
+	};
+
+	battery: battery {
+		compatible = "simple-battery";
+		/* google,chg-battery-capacity in the live tree */
+		charge-full-design-microamp-hours = <4300000>;
+		/* the top of google,chg-cv-limits (4.2/4.3/4.45 V) */
+		voltage-max-design-microvolt = <4450000>;
+		/* VEmpty of the live tree's gauge models */
+		voltage-min-design-microvolt = <3300000>;
+		/*
+		 * Charger limits without Google's step charging: the float
+		 * voltage is the top of google,chg-cv-limits (4.2/4.3/4.45 V).
+		 * The fast charge current is 0.3 C, the lowest
+		 * google,chg-cc-limits entry at any voltage tier from 10 to 46
+		 * degC (1290000 uA of 4300 mAh), rounded down to a charger step
+		 * (0x13).
+		 */
+		constant-charge-voltage-max-microvolt = <4450000>;
+		constant-charge-current-max-microamp = <1266720>;
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-0 = <&key_voldown>, <&key_volup>, <&key_power>;
+		pinctrl-names = "default";
+
+		button-vol-down {
+			label = "KEY_VOLUMEDOWN";
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpios = <&gpa10 1 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+
+		button-vol-up {
+			label = "KEY_VOLUMEUP";
+			linux,code = <KEY_VOLUMEUP>;
+			gpios = <&gpa8 5 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+
+		/*
+		 * PMIC_PWRON_OD_L: the S2MPG12 PWRONB line, also wired to the
+		 * SoC. The PMIC's own long-press reset is unaffected.
+		 */
+		button-power {
+			label = "KEY_POWER";
+			linux,code = <KEY_POWER>;
+			gpios = <&gpa10 0 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+	};
+
+	/* Trusty owns the SPI bus. Enable with the S2MPG13 supply. */
+	fingerprint {
+		compatible = "goodix,g7-udfps";
+		interrupt-parent = <&gpa9>;
+		interrupts = <2 IRQ_TYPE_EDGE_RISING>;
+		reset-gpios = <&gpp1 1 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&ldo15s>;
+		pinctrl-0 = <&fp_irq &fp_reset>;
+		pinctrl-names = "default";
+		status = "disabled";
+	};
+
+	/*
+	 * UFS VCC. Stock drives it from GPIO gpp0-1 (boot-on), as on
+	 * cheetah; there is no gs201 GPIO driver yet, so describe it as
+	 * always on, as the bootloader leaves it.
+	 */
+	ufs_0_fixed_vcc_reg: regulator-ufs-vcc {
+		compatible = "regulator-fixed";
+		regulator-name = "ufs-vcc";
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	/*
+	 * ABL adds sec_dram, sec_pt and pkvm_guest_firmware to this tree
+	 * itself. Stock's tui, mfc_fw and famodel are pools the kernel
+	 * places at boot (size and alloc-ranges, no fixed address), so
+	 * nothing reserves them here. ramoops keeps stock's layout so a log
+	 * survives a warm reboot into slot A.
+	 */
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <1>;
+		ranges;
+
+		ramoops@fd3ff000 {
+			compatible = "ramoops";
+			reg = <0x0 0xfd3ff000 0x400000>;
+			console-size = <0x200000>;
+			pmsg-size = <0x200000>;
+		};
+
+		/* Inside stock's wifi_region CMA pool, which this tree does not have. */
+		cont_splash_mem: splash@fac00000 {
+			reg = <0x0 0xfac00000 (1080 * 2400 * 4)>;
+			no-map;
+		};
+	};
+};
+
+/*
+ * The reboot reason in the MAX77759's MAXQ user memory, as on the Pixel 7
+ * Pro, besides the syscon-reboot-mode node in gs201.dtsi. Only bootloader
+ * is mapped: an unmapped reason writes nothing.
+ */
+/ {
+	reboot-mode {
+		compatible = "nvmem-reboot-mode";
+		nvmem-cells = <&nvmem_reboot_mode>;
+		nvmem-cell-names = "reboot-mode";
+		mode-bootloader = <0x800000fc>;
+	};
+};
+
+&acpm_ipc {
+	/*
+	 * Main PMIC, touch rails only. LDO25M is L25M_TSP_DVDD and LDO26M is
+	 * L26M_TS_AVDD, with stock's ranges; nothing else on the stock board
+	 * consumes them. Unlike on cheetah, the bootloader leaves both off.
+	 */
+	pmic-1 {
+		compatible = "samsung,s2mpg12-pmic";
+		interrupts = <GIC_SPI 72 IRQ_TYPE_LEVEL_HIGH>;
+		google,vgpio2ap-sysreg = <&sysreg_vgpio2ap>;
+		wakeup-source;
+
+		regulators {
+			ldo25m: ldo25m {
+				regulator-name = "vddio-ts";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
+
+			ldo26m: ldo26m {
+				regulator-name = "avdd-ts";
+				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <3000000>;
+			};
+		};
+	};
+
+	/* Enable with the GNSS, camera or fingerprint consumers. */
+	pmic-2 {
+		compatible = "samsung,s2mpg13-pmic";
+		status = "disabled";
+
+		pmic_2_gpio: gpio {
+			compatible = "samsung,s2mpg13-gpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		regulators {
+			ldo9s: ldo9s {
+				regulator-name = "vdd_gnss_core";
+				regulator-min-microvolt = <725000>;
+				regulator-max-microvolt = <1300000>;
+			};
+
+			ldo10s: ldo10s {
+				regulator-name = "vdd_gnss_rf";
+				regulator-min-microvolt = <1600000>;
+				regulator-max-microvolt = <1950000>;
+			};
+
+			ldo11s: ldo11s {
+				regulator-name = "vdd_gnss_aux";
+				regulator-min-microvolt = <1600000>;
+				regulator-max-microvolt = <1950000>;
+			};
+
+			ldo12s: ldo12s {
+				regulator-name = "vddio_cam";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+				status = "disabled";
+			};
+
+			ldo15s: ldo15s {
+				regulator-name = "vdd_udfps";
+				regulator-min-microvolt = <2500000>;
+				regulator-max-microvolt = <3300000>;
+			};
+		};
+	};
+};
+
+/* Touchscreen: Goodix GT9895 (Berlin) on USI0 SPI, wired as on cheetah */
+&spi_0 {
+	pinctrl-0 = <&spi0_bus &spi0_miso &spi0_cs_gpio>;
+	cs-gpios = <&gpp20 3 GPIO_ACTIVE_LOW>;
+	num-cs = <1>;
+	status = "okay";
+
+	touchscreen@0 {
+		compatible = "goodix,gt9895";
+		reg = <0>;
+		spi-max-frequency = <10000000>;
+		interrupt-parent = <&gpa7>;
+		interrupts = <0 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&gpp23 2 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&ts_irq &ts_reset>;
+		pinctrl-names = "default";
+		avdd-supply = <&ldo26m>;
+		vddio-supply = <&ldo25m>;
+		touchscreen-size-x = <1080>;
+		touchscreen-size-y = <2400>;
+	};
+};
+
+&usbdrd31_phy {
+	status = "okay";
+};
+
+&usb_dwc3 {
+	status = "okay";
+};
+
+&ufs_0 {
+	vcc-supply = <&ufs_0_fixed_vcc_reg>;
+	status = "okay";
+};
+
+&ufs_0_phy {
+	status = "okay";
+};
+
+&usi0 {
+	samsung,mode = <USI_MODE_SPI>;
+	status = "okay";
+};
+
+/*
+ * Bluetooth: the WCN6855 BT core on the APM USI1 UART (ttySAC18 in Google's
+ * kernel), as on cheetah. Its power is the qcom,wcn6855-pmu sequencer below:
+ * the shared 0.95 V buck on gph2-5 comes up first with its 7 ms ramp, then
+ * BT_EN (gpp16-2), then 50 ms. Off is BT_EN low and then the buck, so
+ * Bluetooth owns gph2-5 and drops it on power-off until a Wi-Fi node takes
+ * the sequencer's wlan target. WLAN_EN (gph2-4) is left out until there is
+ * a PCIe node. 3.2 Mbaud garbles every frame on this UART; 3 Mbaud works.
+ */
+/ {
+	lynx_wcn_buck: regulator-wcn-buck {
+		compatible = "regulator-fixed";
+		regulator-name = "lynx-wcn-0p95-buck";
+		regulator-min-microvolt = <950000>;
+		regulator-max-microvolt = <950000>;
+		gpio = <&gph2 5 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <7000>;
+	};
+
+	/*
+	 * Stand-in for the PMIC rails behind the chip's I/O, 1.3 V and 1.9 V
+	 * inputs. Stock's device tree names no supply on its cnss2 or btpower
+	 * node (only the three GPIOs), so which PMIC regulators feed them is
+	 * unknown; they are on at boot and the host never switches them.
+	 */
+	lynx_wcn_pmic: regulator-wcn-pmic {
+		compatible = "regulator-fixed";
+		regulator-name = "lynx-wcn-pmic-rails";
+		regulator-always-on;
+	};
+
+	wcn6855-pmu {
+		compatible = "qcom,wcn6855-pmu";
+		pinctrl-0 = <&bt_reg_on>;
+		pinctrl-names = "default";
+
+		bt-enable-gpios = <&gpp16 2 GPIO_ACTIVE_HIGH>;
+
+		vddaon-supply = <&lynx_wcn_buck>;
+		vddpmu-supply = <&lynx_wcn_buck>;
+		vddpmumx-supply = <&lynx_wcn_buck>;
+		vddpmucx-supply = <&lynx_wcn_buck>;
+		vddrfa0p95-supply = <&lynx_wcn_buck>;
+		vddio-supply = <&lynx_wcn_pmic>;
+		vddrfa1p3-supply = <&lynx_wcn_pmic>;
+		vddrfa1p9-supply = <&lynx_wcn_pmic>;
+		vddpcie1p3-supply = <&lynx_wcn_pmic>;
+		vddpcie1p9-supply = <&lynx_wcn_pmic>;
+
+		regulators {
+			vreg_pmu_rfa_cmn_0p8: ldo0 {
+				regulator-name = "vreg_pmu_rfa_cmn_0p8";
+			};
+
+			vreg_pmu_aon_0p8: ldo1 {
+				regulator-name = "vreg_pmu_aon_0p8";
+			};
+
+			vreg_pmu_wlcx_0p8: ldo2 {
+				regulator-name = "vreg_pmu_wlcx_0p8";
+			};
+
+			vreg_pmu_wlmx_0p8: ldo3 {
+				regulator-name = "vreg_pmu_wlmx_0p8";
+			};
+
+			vreg_pmu_btcmx_0p8: ldo4 {
+				regulator-name = "vreg_pmu_btcmx_0p8";
+			};
+
+			vreg_pmu_pcie_1p8: ldo5 {
+				regulator-name = "vreg_pmu_pcie_1p8";
+			};
+
+			vreg_pmu_pcie_0p9: ldo6 {
+				regulator-name = "vreg_pmu_pcie_0p9";
+			};
+
+			vreg_pmu_rfa_0p8: ldo7 {
+				regulator-name = "vreg_pmu_rfa_0p8";
+			};
+
+			vreg_pmu_rfa_1p2: ldo8 {
+				regulator-name = "vreg_pmu_rfa_1p2";
+			};
+
+			vreg_pmu_rfa_1p7: ldo9 {
+				regulator-name = "vreg_pmu_rfa_1p7";
+			};
+		};
+	};
+};
+
+&cmu_apm {
+	status = "okay";
+};
+
+/* gph2 (the buck's GPIO) is on HSI2, disabled in gs201.dtsi. */
+&pinctrl_hsi2 {
+	status = "okay";
+
+	gnss_mcu_resp: gnss-mcu-resp-pins {
+		samsung,pins = "gph2-2";
+		samsung,pin-function = <GS101_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_DOWN>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <GS101_PIN_PULL_DOWN>;
+	};
+
+	gnss_nstandby: gnss-nstandby-pins {
+		samsung,pins = "gph2-3";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <GS101_PIN_PULL_NONE>;
+	};
+};
+
+&pinctrl_peric0 {
+	status = "okay";
+
+	fp_reset: fp-reset-pins {
+		samsung,pins = "gpp1-1";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+
+	bt_reg_on: bt-reg-on-pins {
+		samsung,pins = "gpp16-2";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+
+	gnss_mcu_req: gnss-mcu-req-pins {
+		samsung,pins = "gpp4-3";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <GS101_PIN_PULL_NONE>;
+	};
+};
+
+&serial_apm1 {
+	status = "okay";
+
+	bluetooth {
+		compatible = "qcom,wcn6855-bt";
+
+		vddrfacmn-supply = <&vreg_pmu_rfa_cmn_0p8>;
+		vddaon-supply = <&vreg_pmu_aon_0p8>;
+		vddwlcx-supply = <&vreg_pmu_wlcx_0p8>;
+		vddwlmx-supply = <&vreg_pmu_wlmx_0p8>;
+		vddbtcmx-supply = <&vreg_pmu_btcmx_0p8>;
+		vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
+		vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
+		vddrfa1p7-supply = <&vreg_pmu_rfa_1p7>;
+
+		/* 3.2 Mbaud garbles every frame on this UART; 1, 2 and 3 Mbaud work. */
+		max-speed = <3000000>;
+	};
+};
+
+&usi_apm1 {
+	status = "okay";
+};
+
+/*
+ * Haptics: Cirrus Logic CS40L26A at 0x43 on PERIC0 USI8 (Google's I2C bus
+ * 8, gpp16-0/1 at 400 kHz), INTb on gpa8-1 and RESET on gpp24-3, wired as
+ * on the Pixel 7 and 7 Pro. The boost and actuator values are lynx's own,
+ * from its live tree: cirrus,bst-ipk-microamp 2500000,
+ * cirrus,bst-ctl-microvolt 10000000 (the Pixel 7's is 11 V),
+ * cirrus,f0-default 0x2a8000 (170 Hz in the driver's Q14) and
+ * cirrus,redc-default 0x68000 (13 ohm in its Q15). The driver loads the
+ * phone's own cs40l26.wmfw and cs40l26.bin, and does not probe without
+ * them.
+ */
+&usi8 {
+	samsung,mode = <USI_MODE_I2C>;
+	status = "okay";
+};
+
+&hsi2c_8 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	haptics: haptic-driver@43 {
+		compatible = "cirrus,cs40l26a";
+		reg = <0x43>;
+		interrupts-extended = <&gpa8 1 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&gpp24 3 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&hapt_amp_irq &hapt_amp_rst>;
+		pinctrl-names = "default";
+		cirrus,boost-peak-microamp = <2500000>;
+		cirrus,boost-ctl-microvolt = <10000000>;
+		cirrus,lra-f0-hz = <170>;
+		cirrus,lra-redc-micro-ohms = <13000000>;
+	};
+};
+
+/*
+ * MAX77759 (charger, Type-C port controller, fuel gauge) on USI13, as on
+ * the Pixel 7 and 7 Pro: TCPC 0x25, PMIC 0x66, fuel gauge 0x36, charger
+ * 0x69, bus pins gpp25-0/1, at 400 kHz in the live tree. The Type-C port
+ * controller is not described: it would take over VBUS and the data role
+ * from the forced-VBUS setup the USB PHY uses, and the USB link is our
+ * only way into the phone. The charger has no DT node of its own (it is an
+ * MFD cell of pmic@66, which carries its monitored-battery); its probe
+ * turns charging off until a "tcpm-source" power supply reports a source,
+ * unless it is loaded with default_ilim_ua.
+ */
+&usi13 {
+	samsung,mode = <USI_MODE_I2C>;
+	status = "okay";
+};
+
+&hsi2c_13 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	fuel-gauge@36 {
+		compatible = "maxim,max77759-fg";
+		reg = <0x36>;
+		interrupts-extended = <&gpa9 3 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&if_pmic_fg_int>;
+		pinctrl-names = "default";
+		/* maxim,rsense-default = <500> (10 uOhm units) in the live tree */
+		shunt-resistor-micro-ohms = <5000>;
+		monitored-battery = <&battery>;
+
+		/*
+		 * Battery model for the pack with a 3 kOhm ID resistor, the one
+		 * this phone has (stock's gauge driver logged "battery RID: 3 kohm"
+		 * and "FG Model OK, ver=8"). From the live tree's lsn-pack-b-3k
+		 * (model version 8). Stock switches TempCo between rc1-tempco
+		 * 0x173a and rc2-tempco 0x1602 by charge and temperature; the
+		 * model's own 0x1602 is used here. TaskPeriod 0x2d00 makes one
+		 * capacity LSB 2 mAh with 5 mOhm: DesignCap 0x08a9 = 4434 mAh.
+		 */
+		maxim,fg-model = /bits/ 16 <
+			0xa3f0 0xb730 0xb820 0xb940 0xbaf0 0xbc50 0xbda0 0xbe90
+			0xbff0 0xc270 0xc5d0 0xc930 0xcfd0 0xd350 0xd700 0xdd00
+			0x0140 0x0c20 0x0e10 0x0f10 0x1210 0x1310 0x1d10 0x1200
+			0x0e10 0x07d0 0x07f0 0x06d0 0x0760 0x06f0 0x05f0 0x05f0
+			0x0200 0x0200 0x0200 0x0200 0x0200 0x0200 0x0200 0x0200
+			0x0200 0x0200 0x0200 0x0200 0x0200 0x0200 0x0200 0x0200
+		>;
+		maxim,fg-params = /bits/ 16 <
+			0xf060	/* IAvgEmpty */
+			0x1439	/* RelaxCfg */
+			0x260e	/* LearnCfg */
+			0x4217	/* Config: external thermistor, TEx clear */
+			0x0090	/* Config2 */
+			0x5f00	/* FullSOCThr */
+			0x08a9	/* FullCapRep */
+			0x08a9	/* DesignCap */
+			0x3200	/* dPAcc */
+			0x022a	/* dQAcc */
+			0x08a9	/* FullCapNom */
+			0xa561	/* VEmpty */
+			0x2200	/* QRTable00 */
+			0x1000	/* QRTable10 */
+			0x0780	/* QRTable20 */
+			0x0580	/* QRTable30 */
+			0x0760	/* RComp0 */
+			0x1602	/* TempCo */
+			0x0560	/* IChgTerm */
+			0xed51	/* TGain */
+			0x1eba	/* TOff */
+			0x0014	/* Curve */
+			0x6070	/* MiscCfg */
+			0x1900	/* AtRate */
+			0x2241	/* ConvgCfg */
+			0xc613	/* FilterCfg */
+			0x2d00	/* TaskPeriod */
+			0x0400	/* CGain */
+		>;
+	};
+
+	pmic@66 {
+		compatible = "maxim,max77759";
+		reg = <0x66>;
+		interrupts-extended = <&gpa9 4 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&if_pmic_int>;
+		pinctrl-names = "default";
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		/* for the charger cell */
+		monitored-battery = <&battery>;
+
+		gpio {
+			compatible = "maxim,max77759-gpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		nvmem-0 {
+			compatible = "maxim,max77759-nvmem";
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				nvmem_reboot_mode: reboot-mode@0 {
+					reg = <0x0 0x4>;
+				};
+			};
+		};
+	};
+};
+
+/*
+ * Rear flash LED: TI LM3644 at 0x63 on PERIC1 USI15 (Google's I2C bus 15,
+ * shared with the camera EEPROM at 0x50 and the P9222 wireless charger at
+ * 0x61), HWEN on gpp8-2, as on the Pixel 7 and 7 Pro: stock lynx's live
+ * tree has hsi2c_15 at 400 kHz, the flash-en pin state on gpp8-2 and the
+ * LWIS flash-lm3644 node at 0x63. Torch only, with cheetah's bring-up cap.
+ * Disabled until the torch overlay.
+ */
+&usi15 {
+	samsung,mode = <USI_MODE_I2C>;
+};
+
+&hsi2c_15 {
+	clock-frequency = <400000>;
+
+	led-controller@63 {
+		compatible = "ti,lm3644";
+		reg = <0x63>;
+		enable-gpios = <&gpp8 2 GPIO_ACTIVE_HIGH>;
+
+		led {
+			function = LED_FUNCTION_TORCH;
+			color = <LED_COLOR_ID_WHITE>;
+			led-sources = <1 2>;
+			led-max-microamp = <50000>;
+		};
+	};
+};
+
+/*
+ * Speaker amplifiers: two Cirrus Logic CS35L41 on PERIC0 USI7 SPI, on the
+ * same pins as the Pixel 7 and 7 Pro: chip selects gpp14-3 and gpp22-1,
+ * interrupts gpa6-3 and gpa8-6, resets gpp17-1 and gpp25-2. The boost
+ * capacitor differs: 4 uF here, 30 uF there (stock: gs201-lynx-audio.dtsi).
+ * Chip select 0 is the top speaker, which is also the earpiece; chip select
+ * 1 is the bottom loudspeaker. Their audio port (TDM) goes to the AoC audio
+ * DSP, so these nodes give register access only until the AoC sound card is
+ * up.
+ *
+ * The boost peak current is 2.5 A (stock speaker playback) instead of the
+ * stock DT default of 3.5 A (voice calls). The inductor and capacitor
+ * values select the boost loop coefficients and must stay as they are.
+ * Everything stays disabled until a bring-up overlay enables it.
+ */
+/ {
+	/* S2MPG13 BUCKA ("SA"), always on; no S2MPG13 regulator driver yet. */
+	amp_va: regulator-amp-va {
+		compatible = "regulator-fixed";
+		regulator-name = "amp-va";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	/* The amplifiers' VP pins sit directly on VSYS (stock: V_SYS_DUMMY). */
+	amp_vp: regulator-amp-vp {
+		compatible = "regulator-fixed";
+		regulator-name = "amp-vp";
+		regulator-min-microvolt = <4200000>;
+		regulator-max-microvolt = <4200000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+};
+
+&usi7 {
+	samsung,mode = <USI_MODE_SPI>;
+};
+
+&spi_7 {
+	pinctrl-0 = <&spi7_bus &spi7_miso &amp_top_cs &amp_bottom_cs>;
+	cs-gpios = <&gpp14 3 GPIO_ACTIVE_LOW>, <&gpp22 1 GPIO_ACTIVE_LOW>;
+	num-cs = <2>;
+
+	amp_top: amplifier@0 {
+		compatible = "cirrus,cs35l41";
+		reg = <0>;
+		#sound-dai-cells = <1>;
+		interrupts-extended = <&gpa6 3 IRQ_TYPE_LEVEL_HIGH>;
+		/* AMP1_RESET_L: the driver drives 1 to release reset */
+		reset-gpios = <&gpp17 1 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&amp_top_irq &amp_top_rst>;
+		pinctrl-names = "default";
+		VA-supply = <&amp_va>;
+		VP-supply = <&amp_vp>;
+		sound-name-prefix = "Top";
+		cirrus,subsystem-id = "lynx";
+		cirrus,boost-type = <0>;
+		cirrus,boost-peak-milliamp = <2500>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <4>;
+		cirrus,asp-sdout-hiz = <3>;
+		/* the stock protection firmware does not survive hibernation */
+		cirrus,dsp-no-hibernate;
+		/* GPIO2 = push-pull interrupt, active high */
+		cirrus,gpio2-src-select = <5>;
+		cirrus,gpio2-output-enable;
+		status = "disabled";
+	};
+
+	amp_bottom: amplifier@1 {
+		compatible = "cirrus,cs35l41";
+		reg = <1>;
+		#sound-dai-cells = <1>;
+		interrupts-extended = <&gpa8 6 IRQ_TYPE_LEVEL_HIGH>;
+		/* AMP2_RESET_L: the driver drives 1 to release reset */
+		reset-gpios = <&gpp25 2 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&amp_bottom_irq &amp_bottom_rst>;
+		pinctrl-names = "default";
+		VA-supply = <&amp_va>;
+		VP-supply = <&amp_vp>;
+		sound-name-prefix = "Bottom";
+		cirrus,subsystem-id = "lynx";
+		cirrus,boost-type = <0>;
+		cirrus,boost-peak-milliamp = <2500>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <4>;
+		cirrus,asp-sdout-hiz = <3>;
+		/* the stock protection firmware does not survive hibernation */
+		cirrus,dsp-no-hibernate;
+		cirrus,gpio2-src-select = <5>;
+		cirrus,gpio2-output-enable;
+		status = "disabled";
+	};
+};
+
+&pinctrl_far_alive {
+	amp_top_irq: amp-top-irq-pins {
+		samsung,pins = "gpa6-3";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+
+	amp_bottom_irq: amp-bottom-irq-pins {
+		samsung,pins = "gpa8-6";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+};
+
+&pinctrl_peric0 {
+	amp_top_cs: amp-top-cs-pins {
+		samsung,pins = "gpp14-3";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_5_MA>;
+	};
+
+	amp_top_rst: amp-top-rst-pins {
+		samsung,pins = "gpp17-1";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+};
+
+&pinctrl_peric1 {
+	amp_bottom_cs: amp-bottom-cs-pins {
+		samsung,pins = "gpp22-1";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+
+	amp_bottom_rst: amp-bottom-rst-pins {
+		samsung,pins = "gpp25-2";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+};
+
+&pinctrl_gpio_alive {
+	fp_irq: fp-irq-pins {
+		samsung,pins = "gpa9-2";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+
+	if_pmic_fg_int: if-pmic-fg-int-pins {
+		samsung,pins = "gpa9-3";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_UP>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+
+	if_pmic_int: if-pmic-int-pins {
+		samsung,pins = "gpa9-4";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_UP>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+};
+
+&pinctrl_far_alive {
+	hapt_amp_irq: hapt-amp-irq-pins {
+		samsung,pins = "gpa8-1";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+
+	gnss_host_req: gnss-host-req-pins {
+		samsung,pins = "gpa6-4";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+};
+
+&pinctrl_peric1 {
+	hapt_amp_rst: hapt-amp-rst-pins {
+		samsung,pins = "gpp24-3";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+};
+
+/* Keep USI5 and SPI5 disabled until the S2MPG13 is enabled too. */
+&usi5 {
+	samsung,mode = <USI_MODE_SPI>;
+};
+
+&spi_5 {
+	pinctrl-0 = <&spi5_bus &spi5_cs_gpio>;
+	cs-gpios = <&gpp10 3 GPIO_ACTIVE_LOW>;
+	num-cs = <1>;
+
+	gnss@0 {
+		compatible = "brcm,bcm4775-gnss";
+		reg = <0>;
+		spi-max-frequency = <26000000>;
+		spi-cpol;
+		spi-cpha;
+		interrupts-extended = <&gpa6 4 IRQ_TYPE_LEVEL_HIGH>;
+		/* The driver uses raw levels for nstandby. High means run. */
+		nstandby-gpios = <&gph2 3 GPIO_ACTIVE_HIGH>;
+		mcu-req-gpios = <&gpp4 3 GPIO_ACTIVE_HIGH>;
+		mcu-resp-gpios = <&gph2 2 GPIO_ACTIVE_HIGH>;
+		host-req-gpios = <&gpa6 4 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&gnss_nstandby &gnss_mcu_resp &gnss_mcu_req
+			     &gnss_host_req>;
+		pinctrl-names = "default";
+		vddcore-supply = <&ldo9s>;
+		vddrf-supply = <&ldo10s>;
+		vddaux-supply = <&ldo11s>;
+	};
+};
+
+/*
+ * Modem: Samsung S5300 on PCIe GEN4A_0 (HSI1), the same part as the Pixel 7
+ * Pro's. The control lines and the three shared-memory regions (IPC, MSI page,
+ * packet buffers) are the 7 Pro's, in the same order: the 7a's SoC is the same
+ * and its lines idle the same way. The link is disabled with pcie_0 until the
+ * modem-link-test or modem-cpif-test overlay, which also enable the HSI1 pin
+ * controller. The link driver (pcie-gs201-cp) drives the lines while this node
+ * is enabled; the modem driver (CPIF) takes them, and the memory, from this
+ * node.
+ */
+&pcie_0 {
+	modem {
+		compatible = "samsung,s5300-modem";
+		memory-region = <&{/reserved-memory/cp-rmem@ea400000}>,
+				<&cp_msi_mem>,
+				<&{/reserved-memory/cp-rmem1@e8000000}>;
+		ap2cp-pda-active-gpios = <&gph1 1 GPIO_ACTIVE_HIGH>;
+		ap2cp-cp-pwr-on-gpios = <&gph1 2 GPIO_ACTIVE_HIGH>;
+		ap2cp-nreset-gpios = <&gph1 3 GPIO_ACTIVE_HIGH>;
+		ap2cp-cp-wrst-gpios = <&gph1 6 GPIO_ACTIVE_HIGH>;
+		ap2cp-pm-wrst-gpios = <&gpa0 3 GPIO_ACTIVE_HIGH>;
+		ap2cp-wakeup-gpios = <&gph0 2 GPIO_ACTIVE_HIGH>;
+		ap2cp-dump-noti-gpios = <&gph0 3 GPIO_ACTIVE_HIGH>;
+		cp2ap-cp-wrst-gpios = <&gpa0 2 GPIO_ACTIVE_HIGH>;
+		cp2ap-ps-hold-gpios = <&gpa8 2 GPIO_ACTIVE_HIGH>;
+		cp2ap-wakeup-gpios = <&gpa8 3 GPIO_ACTIVE_HIGH>;
+		cp2ap-phone-active-gpios = <&gpa8 4 GPIO_ACTIVE_HIGH>;
+	};
+};

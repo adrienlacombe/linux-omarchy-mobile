@@ -1,0 +1,635 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Google Pixel 8a (akita) - first-light board file.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/leds/common.h>
+#include "zuma.dtsi"
+
+/ {
+	model = "Google Pixel 8a";
+	compatible = "google,zuma-akita", "google,zuma";
+
+	/*
+	 * zuma's ABL picks the base DTB by matching these children against
+	 * the SoC's product id, revision and package; there is no /soc_id.
+	 * A retail akita has a B0/B1 IPOP part (stock base DTB 3, which
+	 * carries exactly these two), where husky's is FOPLP.
+	 */
+	soc_compatible {
+		B0_IPOP {
+			product_id = <0x9865>;
+			major = <1>;
+			minor = <0>;
+			pkg_mode = <1>;
+		};
+
+		B1_IPOP {
+			product_id = <0x9865>;
+			major = <1>;
+			minor = <1>;
+			pkg_mode = <1>;
+		};
+	};
+
+	/*
+	 * UFS VCC, switched by gpp0-1 as on stock, and as on the Pixel 8 Pro.
+	 * ABL hands over with it off, so the UFS driver must turn it on.
+	 */
+	ufs_0_fixed_vcc_reg: regulator-ufs-vcc {
+		compatible = "regulator-fixed";
+		regulator-name = "ufs-vcc";
+		gpio = <&gpp0 1 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	/*
+	 * WL_REG_ON of the BCM4383 (gph3-4, stock's wl_reg_on, as on the
+	 * Pixel 8 Pro). Modelled as the root port's supply so the PCI pwrctrl
+	 * core switches it around link training; bcmdhd waits 200 ms after
+	 * raising it. With pcie_1 disabled nothing enables it, so the chip
+	 * stays off.
+	 */
+	wlan_pwr: regulator-wlan {
+		compatible = "regulator-fixed";
+		regulator-name = "wlan-reg-on";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&gph3 4 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <200000>;
+		pinctrl-0 = <&wlan_reg_on>;
+		pinctrl-names = "default";
+	};
+
+	/*
+	 * The pack, for the fuel gauge and the charger cell. 4486 mAh is the
+	 * design capacity the stock phone's gauge reports
+	 * (charge_full_design); Google's charger node names 4404 mAh. The
+	 * charge limits are deliberately below stock's 4.48 V
+	 * (google,fv-max-uv): 4.2 V and about 0.3 C, as on the Pixel 8 Pro,
+	 * until a review raises them.
+	 */
+	battery: battery {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <4486000>;
+		voltage-max-design-microvolt = <4480000>;
+		voltage-min-design-microvolt = <3300000>;
+		constant-charge-voltage-max-microvolt = <4200000>;
+		constant-charge-current-max-microamp = <1320000>;
+	};
+
+	chosen {
+		/*
+		 * ABL requires bootargs to exist; it appends its own after these.
+		 * reboot=warm: a cold PSCI reset clears the reboot reason in
+		 * SYSIP_DAT0 before ABL reads it, so "reboot bootloader" would
+		 * only boot the slot again.
+		 * The watchdog driver stops the bootloader's watchdogs, so a
+		 * hang that never panics lasts until someone resets the phone
+		 * with its buttons: panic on soft and hard lockups and on RCU
+		 * stalls, so that panic=10 resets the phone by itself.
+		 * mem_sleep_default=s2idle: the firmware offers PSCI system
+		 * suspend, so "mem" would otherwise mean "deep", which needs a
+		 * PMU sleep sequence the kernel doesn't have yet.
+		 */
+		bootargs = "console=tty0 fbcon=font:TER16x32 reboot=warm panic=10 softlockup_panic=1 nmi_watchdog=panic sysctl.kernel.panic_on_rcu_stall=1 clk_ignore_unused pd_ignore_unused rdinit=/init mem_sleep_default=s2idle";
+		#address-cells = <2>;
+		#size-cells = <1>;
+		ranges;
+
+		/*
+		 * ABL's splash, still scanned out at handover: DPP0's
+		 * RDMA_BASEADDR_P0 (0x19900040) reads 0xfac00000 on a booted
+		 * phone, as on the Pixel 8 Pro. The panel is DSI command mode,
+		 * so new frames reach it only once DECON0's trigger is unmasked.
+		 */
+		framebuffer0: framebuffer {
+			compatible = "simple-framebuffer";
+			memory-region = <&cont_splash_mem>;
+			width = <1080>;
+			height = <2400>;
+			stride = <(1080 * 4)>;
+			format = "a8r8g8b8";
+			panel = <&panel0>;
+		};
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-0 = <&key_voldown>, <&key_volup>, <&key_power>;
+		pinctrl-names = "default";
+
+		button-vol-down {
+			label = "KEY_VOLUMEDOWN";
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpios = <&gpa4 1 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+
+		button-vol-up {
+			label = "KEY_VOLUMEUP";
+			linux,code = <KEY_VOLUMEUP>;
+			gpios = <&gpa6 2 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+
+		button-power {
+			label = "KEY_POWER";
+			linux,code = <KEY_POWER>;
+			gpios = <&gpa4 0 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+	};
+
+	/*
+	 * Without a panel node simpledrm estimates the display's physical
+	 * size from its pixels at 96 dpi: 285x635 mm instead of 64x141 mm,
+	 * which sizes everything that works in millimetres (the on-screen
+	 * keyboard) wrongly. simpledrm only reads width-mm and height-mm from
+	 * this node. It stays disabled so that fw_devlink does not make the
+	 * framebuffer wait for a driver this node will never have. 64x141 mm
+	 * is the lit area, measured with a ruler on a Pixel 8a, as for a
+	 * 6.1-inch 20:9 panel; Google's touch node has panel-height-mm = 141.
+	 * Stock's figure is larger than the glass: Google's panel-google-ak3b.c
+	 * gives the ak3b 70x149 mm, and the stock phone's DPI follows from it
+	 * (xDpi 391.885, yDpi 409.127 for 1080x2400).
+	 */
+	panel0: panel {
+		status = "disabled";
+		width-mm = <64>;
+		height-mm = <141>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <1>;
+		ranges;
+
+		cont_splash_mem: splash@fac00000 {
+			reg = <0x0 0xfac00000 (1080 * 2400 * 4)>;
+			no-map;
+		};
+
+		/*
+		 * All of the Wi-Fi chip's DMA buffers come from this pool, below
+		 * 4 GiB, as on the Pixel 8 Pro and 9a: it keeps driver bugs and
+		 * stray pointers away from the rest of RAM. It does not confine
+		 * the chip's own firmware.
+		 */
+		wifi_dma_pool: wifi-dma-pool {
+			compatible = "restricted-dma-pool";
+			size = <0x1000000>;
+			alignment = <0x0 0x200000>;
+			alloc-ranges = <0x0 0x80000000 0x80000000>;
+		};
+	};
+};
+
+/*
+ * The main PMIC, behind the ACPM firmware. Its regulators are described
+ * with their consumers, which run them through the firmware. The touch
+ * controller's avdd is 3.0 V here (the stock phone's LDO4M), not the
+ * Pixel 8 Pro's 3.3 V.
+ */
+&acpm_ipc {
+	pmic-1 {
+		compatible = "samsung,s2mpg14-pmic";
+		interrupts = <GIC_SPI 74 IRQ_TYPE_LEVEL_HIGH>;
+		google,vgpio2ap-sysreg = <&sysreg_vgpio2ap>;
+		wakeup-source;
+
+		regulators {
+			touch_avdd: ldo4m {
+				regulator-name = "touch-avdd";
+				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <3000000>;
+			};
+
+			touch_vdd: ldo25m {
+				regulator-name = "touch-vdd";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
+		};
+	};
+};
+
+&cmu_g3d {
+	status = "okay";
+};
+
+&cmu_peric0 {
+	status = "okay";
+};
+
+&cmu_peric1 {
+	status = "okay";
+};
+
+/*
+ * The CPU levels are zuma.dtsi's, the same as stock's on this phone, but
+ * the Pixel 8a's battery current limiter caps all three clusters lower
+ * than the Pixel 8 Pro's: 1475, 1549 and 2147 MHz on every droop and
+ * SMPL event (Google's zuma-akita-bcl.dtsi). There is no BCL driver here,
+ * so the levels above those caps are turbo-mode as well, off until boost
+ * is enabled: 1548 and 1704 MHz on the little cluster, 1572 to 1945 MHz
+ * on the mid one and 2294 MHz on the big one, on top of the 8 Pro's marks.
+ */
+&cpu0 {
+	operating-points-v2 = <&cpucl0_opp>;
+};
+
+&cpu1 {
+	operating-points-v2 = <&cpucl0_opp>;
+};
+
+&cpu2 {
+	operating-points-v2 = <&cpucl0_opp>;
+};
+
+&cpu3 {
+	operating-points-v2 = <&cpucl0_opp>;
+};
+
+&cpu4 {
+	operating-points-v2 = <&cpucl1_opp>;
+};
+
+&cpu5 {
+	operating-points-v2 = <&cpucl1_opp>;
+};
+
+&cpu6 {
+	operating-points-v2 = <&cpucl1_opp>;
+};
+
+&cpu7 {
+	operating-points-v2 = <&cpucl1_opp>;
+};
+
+&cpu8 {
+	operating-points-v2 = <&cpucl2_opp>;
+};
+
+&{/opp-table-cpucl0/opp-1548000000} {
+	turbo-mode;
+};
+
+&{/opp-table-cpucl0/opp-1704000000} {
+	turbo-mode;
+};
+
+&{/opp-table-cpucl1/opp-1572000000} {
+	turbo-mode;
+};
+
+&{/opp-table-cpucl1/opp-1836000000} {
+	turbo-mode;
+};
+
+&{/opp-table-cpucl1/opp-1945000000} {
+	turbo-mode;
+};
+
+&{/opp-table-cpucl2/opp-2294000000} {
+	turbo-mode;
+};
+
+/*
+ * The GPU's levels are zuma.dtsi's, the same shader rates as stock's on
+ * this phone, but the Pixel 8a's BCL caps the GPU at 649 (batoilo), 723
+ * (vdroop1), 580 (vdroop2) and 649 MHz (smpl_gm), below the 8 Pro's 890.
+ * With no BCL driver nothing runs above stock's caps, so the levels above
+ * the highest of them, vdroop1's 723 MHz, are deleted here.
+ */
+/delete-node/ &{/opp-table-gpu/opp-807000000};
+/delete-node/ &{/opp-table-gpu/opp-850000000};
+/delete-node/ &{/opp-table-gpu/opp-890000000};
+
+/*
+ * The GPU's core clock is ACPM's paired "gpu" clock, which sets the shader
+ * (G3D) and L2 (G3DL2) domains together; coregroup and stacks stay on
+ * CMU_G3D's gates, as on the Pixel 8 Pro.
+ */
+&gpu {
+	clocks = <&acpm_ipc ZUMA_CLK_ACPM_GPU>,
+		 <&cmu_g3d CLK_GOUT_G3D_COREGROUP>,
+		 <&cmu_g3d CLK_GOUT_G3D_STACKS>;
+	operating-points-v2 = <&gpu_opp>;
+	status = "okay";
+};
+
+/*
+ * Haptics: Cirrus Logic CS40L26A at 0x43 on PERIC1 USI0 (Google's I2C bus 0),
+ * wired as on the Pixel 8 Pro: INTb on gpa6-3, RESET on gph2-3, the trigger
+ * line gph2-0 claimed but unused (stock's live tree). The actuator differs
+ * from husky's: stock boosts to 10 V and takes the LRA's f0 as 170 Hz
+ * (f0-default 0x2a8000, Q10.14); ReDC (0x68000, 13 ohms), the boost peak
+ * current and the brownout threshold are husky's. 400 kHz here, as on
+ * husky. The HSI1 pin controller holds the reset and trigger pins.
+ */
+&hsi2c_0 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	haptics: haptic-driver@43 {
+		compatible = "cirrus,cs40l26a";
+		reg = <0x43>;
+		interrupts-extended = <&gpa6 3 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&gph2 3 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&hapt_amp1_irq &hapt_amp1_rst &hapt_amp_trig>;
+		pinctrl-names = "default";
+		cirrus,boost-peak-microamp = <2500000>;
+		cirrus,boost-ctl-microvolt = <10000000>;
+		cirrus,lra-f0-hz = <170>;
+		cirrus,lra-redc-micro-ohms = <13000000>;
+		cirrus,vpbr-threshold-microvolt = <3008000>;
+	};
+};
+
+/*
+ * The battery pack's EEPROM, as on the Pixel 8 Pro: an at,24c08 at 0x50
+ * (Google's zuma-akita-battery.dtsi, pack_bee). Byte 0x17 is the battery
+ * ID that picks the fuel gauge's model. Read-only; the bus stays off
+ * here and a bring-up overlay switches USI9 and hsi2c_9 on.
+ */
+&hsi2c_9 {
+	clock-frequency = <400000>;
+
+	eeprom@50 {
+		compatible = "atmel,24c08";
+		reg = <0x50>;
+		pagesize = <16>;
+		read-only;
+	};
+};
+
+/*
+ * The MAX77759's fuel gauge (0x36) and PMIC (0x66, which also holds the
+ * charger at 0x69), as on the Pixel 8 Pro (Google's
+ * zuma-akita-battery.dtsi: the same addresses, interrupts gpa7-7 and
+ * gpa8-0, and a 5 mOhm sense resistor). The bus pins are pulled up, as
+ * the stock phone's live device tree has them. Binding the PMIC at 0x66
+ * also creates its charger cell, and the charger driver then programs
+ * charge limits from the battery node, so max77759_charger,
+ * gpio_max77759, nvmem_max77759 and tcpci_maxim have to be kept from
+ * loading: the akita device package blocks them (omamobile-max77759.conf,
+ * omarchy-mobile#718), so install it with this DTB. The Type-C controller
+ * at 0x25 isn't described yet.
+ */
+&hsi2c_11 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	fuel-gauge@36 {
+		compatible = "maxim,max77759-fg";
+		reg = <0x36>;
+		interrupts-extended = <&gpa7 7 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&if_pmic_fg_int>;
+		pinctrl-names = "default";
+		shunt-resistor-micro-ohms = <5000>;
+		monitored-battery = <&battery>;
+	};
+
+	pmic@66 {
+		compatible = "maxim,max77759";
+		reg = <0x66>;
+		interrupts-extended = <&gpa8 0 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&if_pmic_int>;
+		pinctrl-names = "default";
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		/* for the charger cell */
+		monitored-battery = <&battery>;
+
+		gpio {
+			compatible = "maxim,max77759-gpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+	};
+};
+
+/*
+ * Rear flash LED: a TI LM3644 at 0x63 on PERIC0 USI14 (stock's I2C bus 14,
+ * 390 kHz there, 400 kHz here), HWEN on gpp8-2, wired as on the Pixel 8 Pro
+ * (Google's zuma-akita-camera.dtsi). Stock drives it from the camera HAL
+ * through LWIS. Torch only, capped at the 8 Pro's bring-up limit of 50 mA
+ * per LED, not a stock value.
+ */
+&hsi2c_14 {
+	clock-frequency = <400000>;
+	pinctrl-0 = <&hsi2c14_bus &flash_en>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	led-controller@63 {
+		compatible = "ti,lm3644";
+		reg = <0x63>;
+		enable-gpios = <&gpp8 2 GPIO_ACTIVE_HIGH>;
+
+		led {
+			function = LED_FUNCTION_TORCH;
+			color = <LED_COLOR_ID_WHITE>;
+			led-sources = <1 2>;
+			led-max-microamp = <50000>;
+		};
+	};
+};
+
+/*
+ * Wi-Fi: the BCM4383 on pcie_1, wired as the Pixel 8 Pro's BCM4398 (stock's
+ * zuma-board-wlan: reg_on gph3-4, host wake gpa5-1, device wake gph3-5),
+ * but run as the Pixel 9a's BCM4383: one lane at Gen2, the chip's own limit
+ * (stock's akita tree caps pcie_1 at LINK_SPEED_GEN2), and ASPM off. Its
+ * DMA buffers come from wifi_dma_pool.
+ */
+&pcie_1 {
+	pinctrl-0 = <&pcie1_clkreq>, <&pcie1_perst>, <&wlan_dev_wake>,
+		    <&wlan_host_wake>;
+	max-link-speed = <2>;
+	status = "okay";
+
+	pcie@0,0 {
+		compatible = "pciclass,0604";
+		device_type = "pci";
+		reg = <0x0 0x0 0x0 0x0 0x0>;
+		bus-range = <0x01 0xff>;
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges;
+		vpcie3v3-supply = <&wlan_pwr>;
+		/*
+		 * As on the Pixel 9a: no I/A sequencer re-locks the PHY after
+		 * L1, and with ASPM on there the chip's config space read as
+		 * all ones once the link entered L1.
+		 */
+		aspm-no-l0s;
+		aspm-no-l1;
+
+		wifi@0,0 {
+			compatible = "pci14e4,4449";
+			reg = <0x10000 0x0 0x0 0x0 0x0>;
+			brcm,board-type = "google,zuma-akita";
+			memory-region = <&wifi_dma_pool>;
+		};
+	};
+};
+
+&pcie_1_phy {
+	status = "okay";
+};
+
+&pinctrl_far_alive {
+	wlan_host_wake: wlan-host-wake-pins {
+		samsung,pins = "gpa5-1";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_DOWN>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <GS101_PIN_PULL_DOWN>;
+	};
+};
+
+&pinctrl_hsi1 {
+	status = "okay";
+};
+
+&pinctrl_hsi2 {
+	wlan_reg_on: wlan-reg-on-pins {
+		samsung,pins = "gph3-4";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <GS101_PIN_PULL_NONE>;
+	};
+
+	wlan_dev_wake: wlan-dev-wake-pins {
+		samsung,pins = "gph3-5";
+		samsung,pin-function = <GS101_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_DOWN>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <GS101_PIN_PULL_DOWN>;
+	};
+};
+
+&spi20 {
+	status = "okay";
+
+	/*
+	 * Goodix GT9895 (Berlin), the Pixel 7a's controller: both of stock's
+	 * firmware files (goodix_firmware_ak3a.bin and _ak3b.bin) say "9895".
+	 * Wired as zuma-husky's touchscreen: 10 MHz, interrupt on gpn0-0
+	 * (falling edge, stock's goodix,irq-flags = 2), reset on gpp21-2.
+	 * avdd is LDO4M at 3.0 V and vddio LDO25M at 1.8 V, as on stock.
+	 */
+	touchscreen@0 {
+		compatible = "goodix,gt9895";
+		reg = <0>;
+		spi-max-frequency = <10000000>;
+		interrupt-parent = <&gpn0>;
+		interrupts = <0 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&gpp21 2 GPIO_ACTIVE_LOW>;
+		avdd-supply = <&touch_avdd>;
+		vddio-supply = <&touch_vdd>;
+		touchscreen-size-x = <1080>;
+		touchscreen-size-y = <2400>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ts_irq &ts_reset>;
+	};
+};
+
+&sysreg_apm {
+	status = "okay";
+};
+
+&sysreg_peric0 {
+	status = "okay";
+};
+
+&sysreg_peric1 {
+	status = "okay";
+};
+
+/*
+ * Bluetooth: the BCM4383's UART side on the APM's USI1 UART, wired as on
+ * the Pixel 8 Pro (Google's zuma-board-bluetooth.dtsi, which akita takes
+ * unchanged): BT_REG_ON gpn8-0, BT_DEV_WAKE gpn9-0, BT_HOST_WAKE gpn6-0,
+ * the UART pads gpa3-0 to gpa3-3, and gpp24-3 clocking the flip-flop that
+ * latches BT_REG_ON, as on the Pixel 9a's BCM4383. btbcm loads the stock
+ * patch as brcm/BCM.google,zuma-akita.hcd, taken from the owner's own
+ * image, never shipped.
+ */
+&uart18 {
+	pinctrl-0 = <&uart18_bus>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	bluetooth {
+		compatible = "brcm,bcm4383-bt";
+		pinctrl-names = "default";
+		pinctrl-0 = <&bt_power &bt_ble_dbo &bt_host_wake>;
+		max-speed = <3000000>;
+		shutdown-gpios = <&gpn8 0 GPIO_ACTIVE_HIGH>;
+		device-wakeup-gpios = <&gpn9 0 GPIO_ACTIVE_HIGH>;
+		brcm,ble-dbo-gpios = <&gpp24 3 GPIO_ACTIVE_HIGH>;
+		interrupts-extended = <&gpn6 0 IRQ_TYPE_EDGE_RISING>;
+		interrupt-names = "host-wakeup";
+	};
+};
+
+/*
+ * Behind the init's storage guard (only slot B's boot images and userdata
+ * writable), which sets every partition read-only before anything mounts
+ * them.
+ */
+&ufs_0 {
+	vcc-supply = <&ufs_0_fixed_vcc_reg>;
+	status = "okay";
+};
+
+&ufs_0_phy {
+	status = "okay";
+};
+
+&usb_dwc3 {
+	status = "okay";
+};
+
+&usb_hsphy {
+	status = "okay";
+};
+
+&usbdrd_phy {
+	status = "okay";
+};
+
+&usi0 {
+	status = "okay";
+};
+
+&usi2_hsi0 {
+	status = "okay";
+};
+
+&usi11 {
+	status = "okay";
+};
+
+&usi14 {
+	status = "okay";
+};
+
+&usi_apm1 {
+	status = "okay";
+};
