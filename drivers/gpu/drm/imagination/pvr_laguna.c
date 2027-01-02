@@ -37,6 +37,7 @@
 #include <linux/cred.h>
 #include <linux/delay.h>
 #include <linux/devfreq.h>
+#include <linux/devfreq-governor.h>
 #include <linux/devfreq_cooling.h>
 #include <linux/dma-fence.h>
 #include <linux/errno.h>
@@ -3136,6 +3137,70 @@ static int pvr_laguna_parse_fw_carveout(struct device *dev,
 	return 0;
 }
 
+/*
+ * On Mustang, CPM can return status -40 for the GPU temperature after
+ * the first OPP change following a wake. Complete a low-rate transition
+ * before powering on the core, then restore the starting OPP. At the
+ * minimum OPP use the next higher rate, still capped at 300 MHz.
+ * Serialize both changes with devfreq targets and respect cooling limits.
+ * Priming is optional, but the starting rate must be restored before
+ * powering on the core.
+ */
+static int pvr_laguna_prime_clock(struct devfreq *df, struct clk *clk)
+{
+	struct device *dev = df->dev.parent;
+	unsigned long start, step, low, high;
+	struct dev_pm_opp *opp;
+	int err, restore;
+
+	guard(mutex)(&df->lock);
+	start = clk_get_rate(clk);
+	devfreq_get_freq_range(df, &low, &high);
+	if (!start || start < low || start > high)
+		return 0;
+
+	opp = dev_pm_opp_find_freq_exact(dev, start, true);
+	if (IS_ERR(opp))
+		goto warn_opp;
+	dev_pm_opp_put(opp);
+
+	step = min(start - 1, 300000000UL);
+	opp = dev_pm_opp_find_freq_floor(dev, &step);
+	if (opp == ERR_PTR(-ERANGE)) {
+		step = start + 1;
+		opp = dev_pm_opp_find_freq_ceil(dev, &step);
+		if (opp == ERR_PTR(-ERANGE))
+			return 0;
+	}
+	if (IS_ERR(opp))
+		goto warn_opp;
+	dev_pm_opp_put(opp);
+
+	if (step < low || step > high || step > 300000000UL)
+		return 0;
+
+	err = clk_set_rate(clk, step);
+	if (!err && clk_get_rate(clk) != step)
+		err = -EIO;
+	restore = clk_set_rate(clk, start);
+	if (!restore && clk_get_rate(clk) != start)
+		restore = -EIO;
+
+	if (restore)
+		return restore;
+
+	if (err)
+		dev_warn_ratelimited(dev, "Failed to prime GPU clock at %lu Hz: %d\n",
+				     step, err);
+
+	return 0;
+
+warn_opp:
+	dev_warn_ratelimited(dev, "Skipping GPU clock priming from %lu Hz: OPP lookup failed: %pe\n",
+			     start, opp);
+	return 0;
+}
+
 static int pvr_laguna_devfreq_target(struct device *dev, unsigned long *freq,
 				     u32 flags)
 {
@@ -3426,11 +3491,16 @@ static int pvr_laguna_power_on(struct pvr_device *pvr_dev)
 	if (err)
 		return err;
 
-	err = pvr_laguna_core_logic_power_on(laguna);
-	if (err) {
-		clk_disable_unprepare(laguna->pf_state_clk);
-		return err;
+	if (IS_ENABLED(CONFIG_PM_DEVFREQ) && laguna->devfreq &&
+	    of_machine_is_compatible("google,lga-mustang")) {
+		err = pvr_laguna_prime_clock(laguna->devfreq, laguna->pf_state_clk);
+		if (err)
+			goto err_disable_clk;
 	}
+
+	err = pvr_laguna_core_logic_power_on(laguna);
+	if (err)
+		goto err_disable_clk;
 
 	/* Read PFSM status to fence power-on before programming SLC/MBA. */
 	if (laguna->pfsm)
@@ -3446,6 +3516,10 @@ static int pvr_laguna_power_on(struct pvr_device *pvr_dev)
 	}
 
 	return 0;
+
+err_disable_clk:
+	clk_disable_unprepare(laguna->pf_state_clk);
+	return err;
 }
 
 static int pvr_laguna_power_off(struct pvr_device *pvr_dev)
