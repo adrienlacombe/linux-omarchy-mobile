@@ -8451,6 +8451,12 @@ static int ufshcd_abort(struct scsi_cmnd *cmd)
 	else
 		err = ufshcd_try_to_abort_task(hba, tag);
 	if (err) {
+		/* A matching CQ may have claimed the query while clear failed. */
+		if (blk_mq_is_reserved_rq(rq) &&
+		    ufshcd_sdb_query_abort(hba, cmd, false)) {
+			err = SUCCESS;
+			goto release;
+		}
 		dev_err(hba->dev, "%s: failed with err %d\n", __func__, err);
 		ufshcd_set_req_abort_skip(hba, hba->outstanding_reqs);
 		err = FAILED;
