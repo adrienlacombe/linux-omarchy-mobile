@@ -306,6 +306,32 @@ end:
 	return rc;
 }
 
+/*
+ * ASoC mutes the codec before it frees the hardware parameters of the CPU
+ * DAI, which is where the DSP port is stopped. After an unplug the DSP can't
+ * stop its port while the audio engine here still waits for a dead link, so
+ * turn the engine off first. The clocks stay on until msm_dp_audio_shutdown().
+ */
+int msm_dp_audio_mute_stream(struct drm_bridge *bridge,
+			     struct drm_connector *connector,
+			     bool enable, int direction)
+{
+	struct msm_dp *msm_dp_display = to_dp_bridge(bridge)->msm_dp_display;
+	struct msm_dp_audio_private *audio;
+
+	/* No register access while the link clocks may be off */
+	if (!msm_dp_display->audio_enabled)
+		return 0;
+
+	audio = msm_dp_audio_get_data(msm_dp_display);
+	if (IS_ERR(audio))
+		return PTR_ERR(audio);
+
+	msm_dp_audio_enable(audio, !enable);
+
+	return 0;
+}
+
 void msm_dp_audio_shutdown(struct drm_bridge *bridge,
 			   struct drm_connector *connecter)
 {

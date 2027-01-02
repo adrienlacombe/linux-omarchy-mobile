@@ -49,6 +49,9 @@ int msm_dp_audio_prepare(struct drm_bridge *bridge,
 			 struct drm_connector *connector,
 			 struct hdmi_codec_daifmt *daifmt,
 			 struct hdmi_codec_params *params);
+int msm_dp_audio_mute_stream(struct drm_bridge *bridge,
+			     struct drm_connector *connector,
+			     bool enable, int direction);
 void msm_dp_audio_shutdown(struct drm_bridge *bridge,
 			   struct drm_connector *connector);
 
