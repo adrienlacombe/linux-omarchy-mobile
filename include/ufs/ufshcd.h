@@ -12,6 +12,7 @@
 #ifndef _UFSHCD_H
 #define _UFSHCD_H
 
+#include <linux/async.h>
 #include <linux/bitfield.h>
 #include <linux/blk-crypto-profile.h>
 #include <linux/blk-mq.h>
@@ -1027,6 +1028,7 @@ enum ufshcd_mcq_opr {
  * @shutting_down: flag to check if shutdown has been invoked
  * @platform_recovery_failed: platform cannot restore the hardware. Latched
  *	under host_lock for the remaining lifetime of this host.
+ * @async_scan_domain: registered async domain joined before host teardown
  * @host_sem: semaphore used to serialize concurrent contexts
  * @eh_wq: Workqueue that eh_work works on
  * @eh_work: Worker to handle UFS errors that require s/w attention
@@ -1198,6 +1200,7 @@ struct ufs_hba {
 	bool is_powered;
 	bool shutting_down;
 	bool platform_recovery_failed;
+	struct async_domain async_scan_domain;
 	struct semaphore host_sem;
 
 	/* Work Queues */

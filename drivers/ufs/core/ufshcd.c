@@ -11369,6 +11369,9 @@ void ufshcd_remove(struct ufs_hba *hba)
 {
 	int err;
 
+	/* Probe/remove serialization closes scheduling before this scoped join. */
+	async_synchronize_full_domain(&hba->async_scan_domain);
+
 	/* Close admission before PM, then drain with query dependencies intact. */
 	disable_work(&hba->eeh_work);
 	if (hba->ufs_device_wlun)
@@ -11467,6 +11470,13 @@ static void ufshcd_devres_release(void *host)
 	scsi_host_put(host);
 }
 
+static void ufshcd_async_scan_domain_init(struct ufs_hba *hba)
+{
+	INIT_LIST_HEAD(&hba->async_scan_domain.pending);
+	/* Preserve participation in wait_for_device_probe() global waits. */
+	hba->async_scan_domain.registered = 1;
+}
+
 /**
  * ufshcd_alloc_host - allocate Host Bus Adapter (HBA)
  * @dev: pointer to device handle
@@ -11508,6 +11518,7 @@ int ufshcd_alloc_host(struct device *dev, struct ufs_hba **hba_handle)
 	hba = shost_priv(host);
 	hba->host = host;
 	hba->dev = dev;
+	ufshcd_async_scan_domain_init(hba);
 	hba->dev_ref_clk_freq = REF_CLK_FREQ_INVAL;
 	hba->nop_out_timeout = NOP_OUT_TIMEOUT;
 	ufshcd_set_sg_entry_size(hba, sizeof(struct ufshcd_sg_entry));
@@ -11605,6 +11616,9 @@ static void ufshcd_abort_init(struct ufs_hba *hba)
 {
 	bool scan_pending = hba->scsi_host_added;
 	int err;
+
+	/* Empty on synchronous failure before async scan was scheduled. */
+	async_synchronize_full_domain(&hba->async_scan_domain);
 
 	/* Prevent recovery and clock gating while the failed probe unwinds. */
 	scoped_guard(spinlock_irq, hba->host->host_lock)
@@ -11895,7 +11909,7 @@ initialized:
 						     "dme_qos_notification");
 	ufs_debugfs_hba_init(hba);
 	ufs_fault_inject_hba_init(hba);
-	async_schedule(ufshcd_async_scan, hba);
+	async_schedule_domain(ufshcd_async_scan, hba, &hba->async_scan_domain);
 
 	device_enable_async_suspend(dev);
 	/*
