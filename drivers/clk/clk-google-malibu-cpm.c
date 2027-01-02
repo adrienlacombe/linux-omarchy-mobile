@@ -13,6 +13,7 @@
 #include <linux/jiffies.h>
 #include <linux/lockdep.h>
 #include <linux/mailbox_client.h>
+#define MALIBU_CPM_PROVIDER
 #include <linux/malibu-cpm.h>
 #include <linux/math64.h>
 #include <linux/module.h>

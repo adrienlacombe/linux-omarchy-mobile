@@ -27,7 +27,7 @@ enum malibu_cpm_gpio_op {
 
 int malibu_cpm_ufs_decouple_enable(struct device *supplier);
 
-#if IS_ENABLED(CONFIG_COMMON_CLK_GOOGLE_MALIBU_CPM)
+#if IS_ENABLED(CONFIG_COMMON_CLK_GOOGLE_MALIBU_CPM) || defined(MALIBU_CPM_PROVIDER)
 int malibu_cpm_read_thermal(struct device *supplier, u8 service, u8 sensor_id,
 			    int *temp_mc);
 int malibu_cpm_rtc_xfer(struct device *supplier, enum malibu_cpm_rtc_op op,
